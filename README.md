@@ -35,7 +35,8 @@ It is one custom integration that also serves its own dashboard card (`custom:fa
 **Draw a Doodle**
 - The **Doodles** tab is a drawing board for the whole family: draw with a finger or mouse, pick a line type (**Pen, Marker, Neon, Rainbow**), a size, a color and the paper color, with **Undo, Redo** and **Reset**.
 - **Send** (the round button in the corner) asks who is sending it, with big picture tiles, and saves the doodle. Every other screen with the card shows it as a pop-up that **plays the drawing back** stroke by stroke (turn this off with `doodle_popup: false`).
-- **Recent doodles** are listed under the board: tap one to play it again or delete it. The newest 40 are kept, stored as strokes in Home Assistant (`/config/.storage/family_calendar`, so they're part of your HA backups).
+- **Recent doodles** are listed under the board: tap one to play it again or delete it.
+- **Saved in your media folder:** every doodle is a PNG in **Media → My media → doodles** (`/media/doodles`, viewable in Home Assistant's media browser) plus a small `.json` with the strokes for playback. Nothing is deleted automatically: delete a doodle in the card, or delete its picture in the media browser.
 - Each sent doodle also fires a `family_calendar_doodle` event in Home Assistant (with `id` and `by`), e.g. to send a phone notification.
 
 **Parent lock**

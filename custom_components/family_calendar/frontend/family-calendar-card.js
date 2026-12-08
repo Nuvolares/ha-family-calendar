@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.11.0";
+const VERSION = "0.12.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1592,7 +1592,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       <div class="dz-group"><button class="ib" data-a="dz-undo" title="Undo" ${z.strokes.length ? "" : "disabled"}><ha-icon icon="mdi:undo"></ha-icon></button><button class="ib" data-a="dz-redo" title="Redo" ${z.redo.length ? "" : "disabled"}><ha-icon icon="mdi:redo"></ha-icon></button><button class="pill" data-a="dz-reset" ${z.strokes.length ? "" : "disabled"}><ha-icon icon="mdi:delete-sweep-outline"></ha-icon><span>Reset</span></button></div>
     </div>`;
     const gallery = list.length
-      ? `<div class="dz-gallery"><div class="slabel">Recent doodles</div><div class="dz-thumbs">${list.map((x) => {
+      ? `<div class="dz-gallery"><div class="slabel">Recent doodles <small class="hint">· all saved in Media → My media → doodles</small></div><div class="dz-thumbs">${list.map((x) => {
           const m = this._member(x.by);
           return `<button class="dz-thumb" data-a="dz-play" data-id="${esc(x.id)}" style="background:${esc(x.bg)}"><canvas data-thumb="${esc(x.id)}"></canvas><span>${m ? this._avatar(m, 18) : ""}${esc(this._fmt(new Date(x.created), { month: "short", day: "numeric" }))}</span></button>`;
         }).join("")}</div></div>`
@@ -1684,6 +1684,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         c.width = Math.max(1, Math.round(r.width * 2));
         c.height = Math.max(1, Math.round(r.height * 2));
         renderDoodle(c.getContext("2d"), doodle, c.width, c.height);
+        // doodles moved over from an older version have no picture in the media folder yet
+        const meta = (this._data?.doodles || []).find((x) => x.id === doodle.id);
+        if (meta && !meta.png && !(this._pngSent ||= new Set()).has(doodle.id)) {
+          this._pngSent.add(doodle.id);
+          this._hass.callWS({ type: `${WS}/action`, action: "doodle/png", data: { id: doodle.id, png: doodlePng(doodle) } }).catch(() => {});
+        }
       } catch { /* deleted meanwhile */ }
     }
   }
@@ -1707,8 +1713,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (!z.strokes.length) return;
     z.by = by;
     const box = this._dzBox || { w: 4, h: 3 };
+    const doodle = { strokes: z.strokes, aspect: box.w / box.h, bg: z.bg, by: z.by };
     try {
-      const res = await this._call("doodle/save", { doodle: { strokes: z.strokes, aspect: box.w / box.h, bg: z.bg, by: z.by } });
+      // the picture for Media → My media → doodles (the strokes are kept for playback)
+      const res = await this._call("doodle/save", { doodle: { ...doodle, png: doodlePng(doodle) } });
       (this._sentDoodles ||= new Set()).add(res.id);
       this._seenDoodles?.add(res.id);
       this._dz = { ...z, strokes: [], redo: [] };
@@ -2964,6 +2972,15 @@ export function drawStroke(ctx, st, box, upto = Infinity) {
     }
   }
   ctx.restore();
+}
+
+/** A doodle as a PNG data URL (for the media folder), 1200 px wide. */
+export function doodlePng(doodle, width = 1200) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = Math.max(1, Math.round(width / (doodle.aspect || 1.333)));
+  renderDoodle(canvas.getContext("2d"), doodle, canvas.width, canvas.height);
+  return canvas.toDataURL("image/png");
 }
 
 /** Paper + all strokes, up to `upto` points in total (for playback), letterboxed into the canvas. */

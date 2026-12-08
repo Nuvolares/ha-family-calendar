@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN, SIGNAL_UPDATED, VERSION
+from .doodles import DoodleError
 from .store import FamilyData, FamilyError, PinRequired
 
 # Which parent-lock feature protects which action.
@@ -62,10 +63,11 @@ def _data(hass: HomeAssistant, connection, msg) -> FamilyData | None:
 @websocket_api.websocket_command(
     {vol.Required("type"): "family_calendar/fetch", vol.Required("start"): str, vol.Required("end"): str}
 )
-@callback
-def ws_fetch(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+@websocket_api.async_response
+async def ws_fetch(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     if (data := _data(hass, connection, msg)) is None:
         return
+    await data.doodles.async_refresh()  # notices doodles deleted in the media browser
     try:
         result = data.snapshot(msg["start"], msg["end"])
     except FamilyError as err:
@@ -137,7 +139,9 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
         case "doodle/save":
             return await data.save_doodle(p.get("doodle") or {})
         case "doodle/get":
-            return data.get_doodle(p.get("id", ""))
+            return await data.get_doodle(p.get("id", ""))
+        case "doodle/png":
+            return await data.set_doodle_png(p.get("id", ""), p.get("png", ""))
         case "doodle/delete":
             return await data.delete_doodle(p.get("id", ""))
         case "todo/save":
@@ -167,7 +171,7 @@ async def ws_action(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     except PinRequired as err:
         connection.send_error(msg["id"], "locked", str(err))
         return
-    except (FamilyError, ValueError, TypeError, KeyError) as err:
+    except (FamilyError, DoodleError, ValueError, TypeError, KeyError) as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
     connection.send_result(msg["id"], {"result": result, "rev": data.rev})

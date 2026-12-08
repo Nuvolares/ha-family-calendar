@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0 – 2026-12-07
+
+- **Doodles are saved as files in the media folder:** Media → My media → **doodles** (`/media/doodles`). Each doodle is a PNG picture (viewable in Home Assistant's media browser) plus a small `.json` with the strokes for playback (not listed by the media browser).
+- **Nothing is deleted automatically any more** (the 40-doodle limit is gone). Delete a doodle in the card, or delete its picture in the media browser.
+- Doodles from earlier versions are moved into the folder on the first start; their pictures are created the first time the card shows them.
+- The `family_calendar_doodle` event now also carries the file name.
+
 ## 0.11.0 – 2026-12-07
 
 - Doodles: **Send** is now the round button in the corner (where "+" is for events; dimmed until something is drawn). Tapping it asks **"Who's sending this?"** with large picture tiles (or Family). The "From" row under the board is gone, so the board is bigger.

@@ -22,13 +22,13 @@ from homeassistant.util import dt as dt_util
 
 from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
+from .doodles import GALLERY, DoodleFiles
 
 _LOGGER = logging.getLogger(__name__)
 
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 MAX_TEXT = 500
 DOODLE_TYPES = ("pen", "marker", "neon", "rainbow")
-DOODLE_KEEP = 40  # newest doodles kept
 DOODLE_MAX_POINTS = 40000
 
 
@@ -112,6 +112,7 @@ class FamilyData:
         self.data: dict[str, Any] = _default()
         self.rev = 0
         self.on_structure_change = None  # set by __init__: reload entities
+        self.doodles = DoodleFiles(hass)  # files in the media folder: Media → My media → doodles
         self._tokens: dict[str, float] = {}  # parent-lock unlock tokens -> expiry (monotonic)
         self._bad_pins = 0
         self._pin_wait_until = 0.0
@@ -129,6 +130,17 @@ class FamilyData:
                 src["members"] = [src["member"]] if src.get("member") else []
             src.pop("member", None)
         self._plan = self.entity_plan()
+        # up to 0.11 doodles lived in .storage: move them into the media folder
+        legacy = self.data.get("doodles") or []
+        if legacy:
+            try:
+                await self.doodles.async_migrate(legacy, {m["id"]: m["name"] for m in self.members})
+            except OSError as err:
+                _LOGGER.warning("Could not move the doodles to the media folder: %s", err)
+            else:
+                self.data["doodles"] = []
+                await self._store.async_save(self.data)
+        await self.doodles.async_refresh()
 
     def entity_plan(self) -> tuple:
         """Which entities should exist. When it changes, the entities are rebuilt.
@@ -617,28 +629,31 @@ class FamilyData:
         except (TypeError, ValueError):
             aspect = 1.333
         by = raw.get("by") or ""
+        sender = self.member(by)
         doodle = {
             "id": _new_id(),
             "created": dt_util.now().isoformat(timespec="seconds"),
-            "by": by if self.member(by) else "",
+            "by": by if sender else "",
             "bg": _color(raw.get("bg")) or "#ffffff",
             "aspect": round(aspect, 4),
             "strokes": strokes,
         }
-        self.data["doodles"] = [doodle, *self.data["doodles"]][:DOODLE_KEEP]
+        # picture (PNG drawn by the card) + strokes, in Media → My media → doodles
+        result = await self.doodles.async_save(doodle, raw.get("png"), sender["name"] if sender else "family")
         await self._commit("doodles")
-        self.hass.bus.async_fire(f"{DOMAIN}_doodle", {"id": doodle["id"], "by": doodle["by"]})
-        return {"id": doodle["id"], "created": doodle["created"]}
+        self.hass.bus.async_fire(f"{DOMAIN}_doodle", {"id": doodle["id"], "by": doodle["by"], "file": result["file"]})
+        return result
 
-    def get_doodle(self, doodle_id: str) -> dict[str, Any]:
-        found = next((d for d in self.data["doodles"] if d["id"] == doodle_id), None)
-        if not found:
-            raise FamilyError("Unknown doodle")
-        return found
+    async def get_doodle(self, doodle_id: str) -> dict[str, Any]:
+        return await self.doodles.async_get(doodle_id)
 
     async def delete_doodle(self, doodle_id: str) -> None:
-        self.get_doodle(doodle_id)
-        self.data["doodles"] = [d for d in self.data["doodles"] if d["id"] != doodle_id]
+        await self.doodles.async_delete(doodle_id)
+        await self._commit("doodles")
+
+    async def set_doodle_png(self, doodle_id: str, png: str) -> None:
+        """Add the picture to a doodle that was moved over from an older version."""
+        await self.doodles.async_set_png(doodle_id, png)
         await self._commit("doodles")
 
     # -------------------------------------------------------------- lists
@@ -770,7 +785,7 @@ class FamilyData:
             "todo_sources": self.todo_sources,
             "settings": self.public_settings(),
             # Doodles without their strokes; the card loads those with doodle/get.
-            "doodles": [{k: d[k] for k in ("id", "created", "by", "bg", "aspect")} for d in self.data["doodles"]],
+            "doodles": [{**{k: d[k] for k in ("id", "created", "by", "bg", "aspect")}, "png": bool(d["png"])} for d in self.doodles.index[:GALLERY]],
             "meals": {k: v for k, v in self.data["meals"].items() if start <= k < end},
             "sources": self.sources,
         }
