@@ -21,6 +21,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
+from .arrive import ArrivalReminders
 from .bell import DoorbellActions
 from .const import DOMAIN, FRONTEND_FILE, FRONTEND_URL, PLATFORMS, VERSION
 from .photos import FOLDER as PHOTO_FOLDER, URL as PHOTO_URL
@@ -71,6 +72,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bo
     data.on_screen_change = bell.async_update
     bell.async_update()
     entry.async_on_unload(bell.async_stop)
+    # list reminders when a family member arrives at a list's zone
+    reminders = ArrivalReminders(hass, data)
+    data.reminders = reminders
+    reminders.async_start()
+    entry.async_on_unload(reminders.async_stop)
 
     # Up to 0.2.0 the integration made its own to-do lists; the card now uses
     # Home Assistant's lists, so remove those old entities.

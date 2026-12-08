@@ -126,6 +126,7 @@ class FamilyData:
         self.rev = 0
         self.on_structure_change = None  # set by __init__: reload entities
         self.on_screen_change = None  # set by __init__: doorbell actions follow the settings
+        self.reminders = None  # set by __init__: list reminders on arrival
         self.doodles = DoodleFiles(hass)  # files in the media folder: Media → My media → doodles
         self._tokens: dict[str, float] = {}  # parent-lock unlock tokens -> expiry (monotonic)
         self._bad_pins = 0
@@ -776,6 +777,9 @@ class FamilyData:
                 "hidden": bool(raw.get("hidden")),
                 # items can belong to family members (None = automatic: not for shopping lists)
                 "people": raw.get("people") if isinstance(raw.get("people"), bool) else None,
+                # arrival reminder: send the list to these members (none = everyone with a phone) in these zones
+                "zones": [z for z in dict.fromkeys(raw.get("zones") or []) if isinstance(z, str) and re.fullmatch(r"zone\.[a-z0-9_]{1,120}", z)][:20],
+                "notify": [m for m in dict.fromkeys(raw.get("notify") or []) if self.member(m)],
             }
         )
         await self._commit("lists")

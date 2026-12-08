@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.21.0";
+const VERSION = "0.22.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -704,6 +704,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _idleCheck() {
     const secs = Number(this._screen().idle || 0);
     if (!secs || !this._data || this._dzDrawing || Date.now() - (this._lastAct || 0) < secs * 1000) return;
+    if (this._linkHold && Date.now() - this._linkHold < 30 * 60000) return; // opened from a list reminder
     if (this._dlg) {
       const f = this._form;
       // forms being filled in stay open; things only being looked at close
@@ -734,6 +735,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }
       this._checkNewDoodles();
       this._openDoodleFromLink();
+      this._openListFromLink();
       this._ring = this._ringing();
       if (this._ring && !this._ringAt) this._ringAt = new Date();
     } catch (err) {
@@ -2354,6 +2356,23 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   /** A phone notification opens the dashboard with ?doodle=<id>: play it, then tidy the address. */
+  /** A list reminder was tapped (…?list=todo.x): open that list. */
+  _openListFromLink() {
+    if (this._listLinkDone) return;
+    this._listLinkDone = true;
+    let id = "";
+    try { id = new URLSearchParams(window.location.search).get("list") || ""; } catch { /* ignore */ }
+    if (!/^todo\.[a-z0-9_]+$/.test(id)) return;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("list");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    } catch { /* ignore */ }
+    this._tab = "lists";
+    this._listId = id;
+    this._linkHold = Date.now(); // don't jump back to the home screen while shopping
+  }
+
   _openDoodleFromLink() {
     if (this._linkDone) return;
     this._linkDone = true;
@@ -2903,6 +2922,18 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         return;
       }
       case "bell-test": this._dingDong(); return;
+      case "list-remind": {
+        const form = this._dlgRoot()?.querySelector('form[data-form="list"]');
+        const x = this._form?.list;
+        if (!form || !x) return;
+        const { zones, notify } = this._remindForm(form);
+        try {
+          await this._call("todo/save", { list: { entity: x.entity, name: form.querySelector("[name=name]").value, icon: form.querySelector("[name=icon]").value, hidden: !form.querySelector("[name=show]").checked, people: form.querySelector("[name=people]").checked, zones, notify } });
+          const res = await this._call("todo/remind", { entity: x.entity });
+          this._toast(res?.sent ? `Sent to ${res.sent} phone${res.sent === 1 ? "" : "s"} 📲` : "Nothing sent: the list is empty, or nobody picked has a phone linked.");
+        } catch { /* toast shown */ }
+        return;
+      }
       case "bell-act-del": {
         const cur = this._screenFull();
         return this._saveScreen({ ...cur, bell_actions: cur.bell_actions.filter((x) => x !== d.id) });
@@ -3036,6 +3067,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     }
   }
 
+  _remindForm(form) {
+    const ticked = (prefix) => [...form.querySelectorAll(`input[name^="${prefix}"]`)].filter((el) => el.checked).map((el) => el.name.slice(prefix.length));
+    return { zones: ticked("z_"), notify: ticked("n_") };
+  }
+
   async _submit(form) {
     // Forms: card "add item" (in the card), dialog "meal", dialog "list".
     const kind = form.dataset.form;
@@ -3049,8 +3085,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const icon = form.querySelector("[name=icon]").value;
       const hidden = !form.querySelector("[name=show]").checked;
       const people = form.querySelector("[name=people]").checked;
+      const { zones, notify } = this._remindForm(form);
       try {
-        await this._call("todo/save", { list: { entity: x.entity, name, icon, hidden, people } });
+        await this._call("todo/save", { list: { entity: x.entity, name, icon, hidden, people, zones, notify } });
         this._closeDialog();
         if (this._form?.type === "settings") this._renderForm();
       } catch { /* toast shown */ }
@@ -3508,6 +3545,23 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="df"><span class="grow"></span>${cur ? `<button class="pill" type="button" data-a="close">Cancel</button>` : ""}<button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>`);
   }
 
+  /** List settings → Arrival reminder: zones and the people whose phones get the list there. */
+  _remindSection(x) {
+    const states = this._hass?.states || {};
+    const zones = Object.keys(states).filter((id) => id.startsWith("zone.")).sort((a, b) => (a === "zone.home" ? -1 : b === "zone.home" ? 1 : (states[a].attributes.friendly_name || a).localeCompare(states[b].attributes.friendly_name || b)));
+    const picked = x.zones || [];
+    const who = x.notify || [];
+    const ms = this._members();
+    const ready = (m) => m.person && (m.phones || []).length;
+    return `<div class="sec">Arrival reminder</div>
+      ${zones.length ? `<div class="locks">${zones.map((z) => `<label class="lockrow"><input type="checkbox" name="z_${esc(z)}" ${picked.includes(z) ? "checked" : ""}><span>${esc(states[z].attributes.friendly_name || z)}<small class="hint"> · ${esc(z)}</small></span></label>`).join("")}</div>`
+        : `<div class="hint">No zones yet. Add the stores in Home Assistant under Settings → Areas, labels & zones → Zones.</div>`}
+      <div class="hint">When someone below arrives at one of the ticked places, their phones get this list's open items, with a sound. Tapping it opens this list.</div>
+      ${ms.length ? `<div class="mchips">${ms.map((m) => `<label class="mchip ${ready(m) ? "" : "dim"}" style="--c:${esc(m.color)}"><input type="checkbox" name="n_${esc(m.id)}" ${who.includes(m.id) ? "checked" : ""} ${ready(m) ? "" : "disabled"} hidden>${this._avatar(m, 26)}<span>${esc(m.name)}</span></label>`).join("")}</div>
+        <div class="hint">Nobody ticked = everyone who can get it. Needs the person's <i>Person</i> (their location) and <i>Phones</i> in their family member settings${ms.some((m) => !ready(m)) ? `; greyed out: ${esc(ms.filter((m) => !ready(m)).map((m) => m.name).join(", "))}` : ""}.</div>
+        <div class="row"><span class="grow"></span><button type="button" class="pill" data-a="list-remind"><ha-icon icon="mdi:send-outline"></ha-icon>Send now to test</button></div>` : ""}`;
+  }
+
   _openListDialog(x) {
     if (!x) return;
     this._form = { type: "list", list: x };
@@ -3523,6 +3577,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="row"><label class="tog"><input type="checkbox" name="show" ${x.hidden ? "" : "checked"}><span></span>Show in the Lists tab</label></div>
         <div class="row"><label class="tog"><input type="checkbox" name="people" ${this._listPeople(x) ? "checked" : ""}><span></span>Items can belong to family members</label></div>
         <div class="hint">Shows a person button on each item, e.g. for a to-do list. Off by default for shopping and grocery lists.</div>
+        ${this._remindSection(x)}
         <div class="df">${x.stored ? `<button class="pill" type="button" data-a="reset-list"><ha-icon icon="mdi:restore"></ha-icon>Reset</button>` : ""}<span class="grow"></span><button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>`);
   }
 
@@ -4519,6 +4574,8 @@ const DIALOG_STYLE = `
 .mchips { display:flex; flex-wrap:wrap; gap:6px; }
 .mchip { display:flex; align-items:center; gap:6px; border:2px solid transparent; background:var(--fc-tint); color:var(--fc-text); border-radius:999px; padding:2px 12px 2px 2px; cursor:pointer; font:inherit; opacity:.6; }
 .mchip.on { border-color:var(--c); background:color-mix(in srgb, var(--c) 20%, transparent); opacity:1; font-weight:600; }
+.mchip:has(input:checked) { border-color:var(--c); background:color-mix(in srgb, var(--c) 20%, transparent); opacity:1; font-weight:600; }
+.mchip.dim { opacity:.3; cursor:not-allowed; }
 .seg { flex-direction:column; align-items:flex-start !important; gap:4px !important; }
 .tog { display:flex; align-items:center; gap:10px; cursor:pointer; }
 .tog input { display:none; }

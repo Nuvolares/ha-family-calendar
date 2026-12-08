@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.0 – 2026-12-08
+
+- **Arrival reminders for lists:** in a list's settings (… next to its name) tick one or more zones (e.g. every store you shop at) and the family members it's for. When one of them arrives at one of those places, their own phones (the *Phones* in their member settings) get the list's open items, with a sound (high priority on Android, time sensitive on iOS). Tapping the notification opens the dashboard right on that list. Items linked to other family members are left out. At most one reminder per person, list and place every 20 minutes. **Send now to test** sends it right away.
+- A screen opened from a reminder doesn't jump back to the home screen for 30 minutes.
+
 ## 0.21.0 – 2026-12-08
 
 - **Doorbell: Additional actions.** Settings → Overview → Doorbell → *Additional actions*: pick switches, lights, buttons, scripts, scenes or automations to switch on / press / run when the doorbell rings, e.g. each wall tablet's Fully Kiosk *Screen* switch so its screen wakes up. Home Assistant does this itself, once per ring, even when no dashboard is open.

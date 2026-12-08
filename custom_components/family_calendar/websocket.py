@@ -32,6 +32,7 @@ ACTION_LOCK = {
     "settings/save": "settings",
     "todo/save": "settings",
     "todo/delete": "settings",
+    "todo/remind": "settings",
     "chore/save": "chores",
     "chore/delete": "chores",
     "reward/save": "rewards",
@@ -150,6 +151,18 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
             return await data.assign_todo(p.get("entity", ""), p.get("uid", ""), list(p.get("members") or []))
         case "todo/prune":
             return await data.prune_todo(p.get("entity", ""), list(p.get("uids") or []))
+        case "todo/remind":
+            # "Send now" in the list settings: the reminder to the list's people, as on arrival
+            if data.reminders is None:
+                raise FamilyError("Reminders are not running")
+            entity = p.get("entity", "")
+            src = next((s for s in data.todo_sources if s["entity"] == entity), {})
+            wanted = src.get("notify") or []
+            sent = 0
+            for member in data.members:
+                if member.get("phones") and (not wanted or member["id"] in wanted):
+                    sent += await data.reminders.async_send(entity, member, "the store")
+            return {"sent": sent}
         case "todo/delete":
             return await data.delete_todo(p.get("entity", ""))
         case "source/save":
