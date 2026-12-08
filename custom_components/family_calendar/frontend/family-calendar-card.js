@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.22.0";
+const VERSION = "0.23.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -2779,7 +2779,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         idle: Number(val("sc_idle", cur.idle)),
         ov_view: val("sc_ov_view", cur.ov_view),
         ov_doodles: Number(val("sc_ov_doodles", cur.ov_doodles)),
-        ov_widgets: OV_WIDGETS.map(([k]) => k).filter((k) => root.querySelector(`[name="sc_w_${k}"]`)?.checked),
+        ov_widgets: root.querySelector('input[name^="sc_w_"]') ? OV_WIDGETS.map(([k]) => k).filter((k) => root.querySelector(`[name="sc_w_${k}"]`)?.checked) : cur.ov_widgets,
         bell_entity: val("sc_bell_entity", cur.bell_entity),
         bell_state: val("sc_bell_state", cur.bell_state),
         bell_camera: val("sc_bell_camera", cur.bell_camera),
@@ -2921,6 +2921,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         setTimeout(() => this._renderForm(), 400);
         return;
       }
+      case "set-page": this._form.page = d.v || ""; this._renderForm(); return;
       case "bell-test": this._dingDong(); return;
       case "list-remind": {
         const form = this._dlgRoot()?.querySelector('form[data-form="list"]');
@@ -2929,8 +2930,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         const { zones, notify } = this._remindForm(form);
         try {
           await this._call("todo/save", { list: { entity: x.entity, name: form.querySelector("[name=name]").value, icon: form.querySelector("[name=icon]").value, hidden: !form.querySelector("[name=show]").checked, people: form.querySelector("[name=people]").checked, zones, notify } });
-          const res = await this._call("todo/remind", { entity: x.entity });
-          this._toast(res?.sent ? `Sent to ${res.sent} phone${res.sent === 1 ? "" : "s"} 📲` : "Nothing sent: the list is empty, or nobody picked has a phone linked.");
+          const member = this._member(this._dlgRoot().querySelector('[name="rt_member"]')?.value || "");
+          if (!member) return this._toast("Link a phone to a family member first (Settings → Family → their settings → Phones).");
+          const res = await this._call("todo/remind", { entity: x.entity, member: member.id });
+          this._toast(res?.sent ? `Test sent to ${member.name}'s ${res.sent === 1 ? "phone" : `${res.sent} phones`} 📲` : `Nothing sent: ${this._todoName(x)} has no open items${(x.people || this._listPeople(x)) ? ` for ${member.name}` : ""}.`);
         } catch { /* toast shown */ }
         return;
       }
@@ -3559,7 +3562,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       <div class="hint">When someone below arrives at one of the ticked places, their phones get this list's open items, with a sound. Tapping it opens this list.</div>
       ${ms.length ? `<div class="mchips">${ms.map((m) => `<label class="mchip ${ready(m) ? "" : "dim"}" style="--c:${esc(m.color)}"><input type="checkbox" name="n_${esc(m.id)}" ${who.includes(m.id) ? "checked" : ""} ${ready(m) ? "" : "disabled"} hidden>${this._avatar(m, 26)}<span>${esc(m.name)}</span></label>`).join("")}</div>
         <div class="hint">Nobody ticked = everyone who can get it. Needs the person's <i>Person</i> (their location) and <i>Phones</i> in their family member settings${ms.some((m) => !ready(m)) ? `; greyed out: ${esc(ms.filter((m) => !ready(m)).map((m) => m.name).join(", "))}` : ""}.</div>
-        <div class="row"><span class="grow"></span><button type="button" class="pill" data-a="list-remind"><ha-icon icon="mdi:send-outline"></ha-icon>Send now to test</button></div>` : ""}`;
+        <div class="sec">Test</div>
+        <div class="row"><span class="lbl">Send to</span><select name="rt_member">${ms.filter((m) => (m.phones || []).length).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("") || `<option value="">— nobody has a phone linked —</option>`}</select><button type="button" class="pill" data-a="list-remind" ${ms.some((m) => (m.phones || []).length) ? "" : "disabled"}><ha-icon icon="mdi:send-outline"></ha-icon>Send test</button></div>
+        <div class="hint">Sends this list to that person's phones right now, as if they had arrived at a store (also saves the settings above).</div>` : ""}`;
   }
 
   _openListDialog(x) {
@@ -3629,7 +3634,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   /** Settings → Menu, Home screen, Overview (shared by every screen). */
-  _screenSection() {
+  _screenSection(part = "menu") {
     const s = this._screenFull();
     const [homeTab, homeView] = this._home();
     const home = homeTab === "calendar" ? `calendar:${homeView}` : homeTab;
@@ -3645,15 +3650,16 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const homeOpts = visible.flatMap((t) => (t === "calendar" ? VIEWS.map(([v, l]) => [`calendar:${v}`, `Calendar · ${l}`]) : [[t, TABS[t].label]]));
     const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("");
     const lists = this._todoVisible();
-    return `<div class="sec">Menu</div>${menu}
+    if (part === "bell") return this._bellSection(s, opt);
+    if (part === "menu") return `<div class="sec">Menu</div>${menu}
       <div class="hint">Order of the pages in the side menu. Hidden pages are left out on every screen.</div>
       <div class="sec">Home screen</div>
       <div class="form">
         <div class="row"><span class="lbl">Start on</span><select name="sc_home">${opt(homeOpts, home)}</select></div>
         <div class="row"><span class="lbl">Go back</span><select name="sc_idle">${opt(IDLE_CHOICES.map(([v, l]) => [v, v ? `after ${l} without a touch` : l]), s.idle)}</select></div>
       </div>
-      <div class="hint">The card opens on this page and returns to it (today, open pop-ups closed) when nobody touched the screen for that long. Forms being filled in are never closed.</div>
-      <div class="sec">Overview</div>
+      <div class="hint">The card opens on this page and returns to it (today, open pop-ups closed) when nobody touched the screen for that long. Forms being filled in are never closed.</div>`;
+    return `<div class="sec">Calendar</div>
       <div class="form">
         <div class="row"><span class="lbl">Calendar</span><select name="sc_ov_view">${opt([...VIEWS, ["none", "No calendar"]], s.ov_view)}</select></div>
       </div>
@@ -3662,8 +3668,32 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ${s.ov_widgets.includes("doodles") ? `<div class="form"><div class="row"><span class="lbl">Doodles</span><select name="sc_ov_doodles">${opt([1, 3, 5, 10].map((n) => [n, n === 1 ? "Only the newest" : `Newest ${n}, flipping through`]), s.ov_doodles)}</select></div></div>` : ""}
       ${s.ov_widgets.includes("lists") && lists.length ? `<div class="hint">Lists on the Overview (none ticked = all):</div>
         <div class="locks">${lists.map((x) => `<label class="lockrow"><input type="checkbox" name="sc_l_${esc(x.entity)}" ${s.ov_lists.includes(x.entity) ? "checked" : ""}><span>${esc(this._todoName(x))}</span></label>`).join("")}</div>` : ""}
-      ${this._bellSection(s, opt)}
-      ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in the menu above.</div>`}`;
+      ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in Menu & home screen.</div>`}`;
+  }
+
+  /** The tiles of the settings start page: [page, icon, title, summary]. */
+  _settingTiles() {
+    const ms = this._members();
+    const s = this._screenFull();
+    const states = this._hass?.states || {};
+    const name = (id) => states[id]?.attributes.friendly_name || id;
+    const [homeTab, homeView] = this._home();
+    const lists = this._todoAll();
+    const reminders = lists.filter((x) => (x.zones || []).length).length;
+    const shown = this._allSources().filter((x) => !this._isFamilyCal(x.entity) && (x.show || this._isLinked(x))).length;
+    const lock = this._lockSettings();
+    const phones = ms.filter((m) => (m.phones || []).length).length;
+    const boxes = s.ov_widgets.length;
+    return [
+      ["family", "mdi:account-group-outline", "Family", ms.length ? ms.map((m) => m.name).join(", ") : "Add the family members"],
+      ["screen", "mdi:menu", "Menu & home screen", `Starts on ${TABS[homeTab]?.label || homeTab}${homeTab === "calendar" && homeView ? ` · ${homeView}` : ""}${s.idle ? ` · back after ${(IDLE_CHOICES.find(([v]) => v === s.idle) || [0, `${s.idle} s`])[1]}` : ""}`],
+      ["overview", "mdi:view-dashboard-outline", "Overview", `${s.ov_view === "none" ? "No calendar" : `Calendar: ${s.ov_view}`} · ${boxes} box${boxes === 1 ? "" : "es"}`],
+      ["doorbell", "mdi:doorbell-video", "Doorbell", s.bell_entity ? `${name(s.bell_entity)}${s.bell_camera ? ` · ${name(s.bell_camera)}` : ""}${s.bell_actions.length ? ` · ${s.bell_actions.length} action${s.bell_actions.length === 1 ? "" : "s"}` : ""}` : "Off"],
+      ["calendars", "mdi:calendar-multiple", "Calendars", `Family events: ${this._familyCal() ? name(this._familyCal()) : "Home Assistant"} · ${shown} other${shown === 1 ? "" : "s"} shown`],
+      ["lists", "mdi:format-list-checks", "Lists", `${lists.length} list${lists.length === 1 ? "" : "s"}${reminders ? ` · ${reminders} with arrival reminder` : ""}`],
+      ["doodles", "mdi:draw", "Doodle notifications", phones ? `${phones} ${phones === 1 ? "person" : "people"} with phones` : "No phones linked"],
+      ["lock", "mdi:lock-outline", "Parent lock", lock.pin_set ? "PIN set" : "No PIN"],
+    ];
   }
 
   /** Settings → Overview → Doorbell → Additional actions (run by the integration on each ring). */
@@ -3805,21 +3835,21 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       </form>
       <div class="df"><button class="pill" data-a="cancel-member">Back</button><span class="grow"></span><button class="pill primary" data-a="save-member"><ha-icon icon="mdi:check"></ha-icon>Save</button></div>`;
     } else {
+      // the start page shows tiles; each opens one part of the settings
       const ms = this._members();
-      body = `<div class="db">
-        <div class="sec">Family members</div>
+      const pages = {
+        family: () => `        <div class="sec">Family members</div>
         ${ms.map((m, i) => `<div class="mrow">${this._avatar(m, 36)}<span class="mn">${esc(m.name)}${m.birthday ? `<small>🎂 ${esc(this._fmt(parseYmd(m.birthday), { month: "short", day: "numeric" }))}</small>` : ""}</span>
           <button class="ib mini" data-a="move-member" data-id="${esc(m.id)}" data-dir="-1" ${i === 0 ? "disabled" : ""}><ha-icon icon="mdi:chevron-up"></ha-icon></button>
           <button class="ib mini" data-a="move-member" data-id="${esc(m.id)}" data-dir="1" ${i === ms.length - 1 ? "disabled" : ""}><ha-icon icon="mdi:chevron-down"></ha-icon></button>
           <button class="ib mini" data-a="edit-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:pencil"></ha-icon></button>
           <button class="ib mini" data-a="delete-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:delete-outline"></ha-icon></button></div>`).join("") || `<div class="none">No one yet. Add each family member to give them a color.</div>`}
         <button class="pill wide" data-a="new-member"><ha-icon icon="mdi:account-plus"></ha-icon>Add family member</button>
-        ${this._screenSection()}
-        <div class="sec">Doodle notifications</div>
-        ${this._doodleNotifySection()}
-        <div class="sec">Parent lock</div>
-        ${this._lockSection()}
-        <div class="sec">Family calendar</div>
+`,
+        screen: () => this._screenSection("menu"),
+        overview: () => this._screenSection("overview"),
+        doorbell: () => this._screenSection("bell"),
+        calendars: () => `        <div class="sec">Family calendar</div>
         <div class="row form"><select name="family_cal" data-a-change="family-cal">
           <option value="">Stored in Home Assistant</option>
           ${this._allSources().filter((x) => Number(this._hass?.states[x.entity]?.attributes.supported_features || 0) & 1).map((x) => `<option value="${esc(x.entity)}" ${this._familyCal() === x.entity ? "selected" : ""}>${esc(this._hass.states[x.entity]?.attributes.friendly_name || x.entity)}</option>`).join("")}</select></div>
@@ -3833,7 +3863,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             return `<div class="mrow"><span class="av" style="--c:${esc(this._srcColor(x))};--s:36px"><ha-icon icon="mdi:calendar-account"></ha-icon></span>
               <span class="mn">${esc(this._srcOwner(x))}<small>${esc(this._hass.states[x.entity]?.attributes.friendly_name || x.entity)} · ${ok ? "events are saved here" : "read only in Home Assistant"}</small></span>
               <button class="ib mini" data-a="edit-src" data-id="${esc(x.entity)}" title="Name, color, people"><ha-icon icon="mdi:pencil"></ha-icon></button></div>`;
-          }).join("") || `<div class="none">None yet. Link a person's own calendar (e.g. their Google calendar) in their settings above → Calendars.</div>`;
+          }).join("") || `<div class="none">None yet. Link a person's own calendar (e.g. their Google calendar) in Family → their settings → Calendars.</div>`;
         })()}
         <div class="sec">Other calendars</div>
         ${(() => {
@@ -3845,16 +3875,36 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             || `<div class="none">No other calendars in Home Assistant.</div>`;
         })()}
         <div class="hint">Other calendars are only shown if you switch them on with the eye.</div>
-        <div class="sec">Lists</div>
+`,
+        lists: () => `        <div class="sec">Lists</div>
         ${this._todoAll().map((x) => `<div class="mrow"><span class="av" style="--c:var(--fc-accent2);--s:36px"><ha-icon icon="${esc(this._todoIcon(x))}"></ha-icon></span>
             <span class="mn ${x.hidden ? "dim" : ""}">${esc(this._todoName(x))}<small>${x.hidden ? "Hidden · " : ""}${esc(x.entity)}</small></span>
             <button class="ib mini" data-a="toggle-list" data-id="${esc(x.entity)}" title="${x.hidden ? "Show" : "Hide"}"><ha-icon icon="${x.hidden ? "mdi:eye-off-outline" : "mdi:eye-outline"}"></ha-icon></button>
             <button class="ib mini" data-a="edit-list" data-id="${esc(x.entity)}" title="Name, icon"><ha-icon icon="mdi:pencil"></ha-icon></button></div>`).join("") || `<div class="none">No to-do lists in Home Assistant yet (Local To-do, Google Tasks, Shopping list...).</div>`}
+`,
+        doodles: () => `        <div class="sec">Doodle notifications</div>
+        ${this._doodleNotifySection()}
+`,
+        lock: () => `        <div class="sec">Parent lock</div>
+        ${this._lockSection()}
+`,
+      };
+      const page = pages[f.page] ? f.page : "";
+      body = page
+        ? `<div class="db setpage">${pages[page]()}</div>`
+        : `<div class="db"><div class="settiles">${this._settingTiles().map(([k, icon, title, sub]) => `<button class="settile" data-a="set-page" data-v="${k}"><span class="av" style="--c:var(--fc-accent);--s:40px"><ha-icon icon="${icon}"></ha-icon></span><span class="mn">${esc(title)}<small>${esc(sub)}</small></span><ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`).join("")}</div>
         <div class="hint">Theme, background and views are set in the card's editor. Family Calendar v${VERSION}${this._data?.version && this._data.version !== VERSION ? ` (integration v${esc(this._data.version)} – reload the page)` : ""}.</div>
       </div>`;
     }
-    const head = f.src ? (f.src.isNew ? "Link a calendar" : `Edit ${this._srcName(f.src)}`) : f.edit ? (f.edit.id ? `Edit ${f.edit.name}` : "New family member") : "Family & settings";
-    this._showDialog(this._head(head) + body);
+    const tile = !f.src && !f.edit && this._settingTiles().find(([k]) => k === f.page);
+    const head = f.src ? (f.src.isNew ? "Link a calendar" : `Edit ${this._srcName(f.src)}`) : f.edit ? (f.edit.id ? `Edit ${f.edit.name}` : "New family member") : tile ? tile[2] : "Settings";
+    const back = tile ? `<button class="ib" data-a="set-page" data-v="" title="All settings"><ha-icon icon="mdi:arrow-left"></ha-icon></button>` : "";
+    this._showDialog((back ? this._head(head).replace('<div class="dh">', `<div class="dh">${back}`) : this._head(head)) + body);
+    if (this._pageShown !== (f.page || "") + (f.edit ? "e" : "") + (f.src ? "s" : "")) {
+      this._pageShown = (f.page || "") + (f.edit ? "e" : "") + (f.src ? "s" : "");
+      const d = this._dlgRoot()?.querySelector(".dlg");
+      if (d) d.scrollTop = 0; // a new page starts at the top
+    }
   }
 }
 
@@ -4572,6 +4622,14 @@ const DIALOG_STYLE = `
 .form .when input[type=time] { flex:0 0 120px; }
 .sec { font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--fc-muted); margin:14px 0 4px; }
 .mchips { display:flex; flex-wrap:wrap; gap:6px; }
+.settiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px; padding:4px 0 10px; }
+.settile { display:flex; align-items:center; gap:12px; text-align:left; border:1px solid var(--fc-line); background:var(--fc-tint); color:var(--fc-text); border-radius:16px; padding:12px; font:inherit; cursor:pointer; min-width:0; }
+.settile:hover, .settile:active { border-color:var(--fc-accent); }
+.settile .mn { flex:1; min-width:0; display:flex; flex-direction:column; font-weight:600; font-size:16px; }
+.settile .mn small { font-weight:400; color:var(--fc-muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.settile .chev { color:var(--fc-muted); --mdc-icon-size:20px; }
+.setpage > .sec:first-child { margin-top:0; }
+.dh > .ib:first-child { margin-right:4px; }
 .mchip { display:flex; align-items:center; gap:6px; border:2px solid transparent; background:var(--fc-tint); color:var(--fc-text); border-radius:999px; padding:2px 12px 2px 2px; cursor:pointer; font:inherit; opacity:.6; }
 .mchip.on { border-color:var(--c); background:color-mix(in srgb, var(--c) 20%, transparent); opacity:1; font-weight:600; }
 .mchip:has(input:checked) { border-color:var(--c); background:color-mix(in srgb, var(--c) 20%, transparent); opacity:1; font-weight:600; }

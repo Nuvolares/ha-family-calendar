@@ -155,14 +155,22 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
             # "Send now" in the list settings: the reminder to the list's people, as on arrival
             if data.reminders is None:
                 raise FamilyError("Reminders are not running")
+            # a test: to one family member's phones (as if they arrived), or to the list's people
             entity = p.get("entity", "")
             src = next((s for s in data.todo_sources if s["entity"] == entity), {})
-            wanted = src.get("notify") or []
+            if p.get("member"):
+                if not (member := data.member(p["member"])):
+                    raise FamilyError("Unknown family member")
+                if not member.get("phones"):
+                    raise FamilyError(f"{member['name']} has no phone linked (Family → {member['name']} → Phones)")
+                targets = [member]
+            else:
+                wanted = src.get("notify") or []
+                targets = [m for m in data.members if m.get("phones") and (not wanted or m["id"] in wanted)]
             sent = 0
-            for member in data.members:
-                if member.get("phones") and (not wanted or member["id"] in wanted):
-                    sent += await data.reminders.async_send(entity, member, "the store")
-            return {"sent": sent}
+            for member in targets:
+                sent += await data.reminders.async_send(entity, member, "the store (test)")
+            return {"sent": sent, "empty": sent == 0}
         case "todo/delete":
             return await data.delete_todo(p.get("entity", ""))
         case "source/save":

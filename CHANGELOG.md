@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0 – 2026-12-08
+
+- **New Settings layout:** Settings opens on a short list of tiles (Family, Menu & home screen, Overview, Doorbell, Calendars, Lists, Doodle notifications, Parent lock), each with a one-line summary of how it's set. Tap one to see only that part; the arrow at the top goes back.
+- **Test a list reminder for one person:** in a list's settings → Arrival reminder → *Test*, pick a family member and tap **Send test**: their phones get the list right away, as if they had arrived at a store.
+
 ## 0.22.0 – 2026-12-08
 
 - **Arrival reminders for lists:** in a list's settings (… next to its name) tick one or more zones (e.g. every store you shop at) and the family members it's for. When one of them arrives at one of those places, their own phones (the *Phones* in their member settings) get the list's open items, with a sound (high priority on Android, time sensitive on iOS). Tapping the notification opens the dashboard right on that list. Items linked to other family members are left out. At most one reminder per person, list and place every 20 minutes. **Send now to test** sends it right away.
