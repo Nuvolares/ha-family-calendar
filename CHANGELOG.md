@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.1 – 2026-12-08
+
+- Fix: on a wall tablet the keyboard closed right after tapping "Add…" (the Overview redrew itself when the keyboard made the screen smaller). The card now keeps its height while typing, and a redraw keeps the field, the text and the cursor.
+- Only to-do lists offer the person button on items. Shopping and grocery lists don't by default; switch it per list in the list's settings (… → *Items can belong to family members*).
+- Overview: the calendar no longer has a second frame inside its card.
+
 ## 0.17.0 – 2026-12-08
 
 - **The Overview fits the screen:** it is never taller than the screen and never scrolls. The calendar and the boxes on the right are all cards with the same header, so their tops line up. Boxes share the height: what doesn't fit shows as "+N more" in the box header, and the doodle gets the space that's left. All lists are in one Lists box with a switcher. On phones the boxes sit two by two under the calendar.

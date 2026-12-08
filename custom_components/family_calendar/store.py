@@ -739,6 +739,8 @@ class FamilyData:
                 "name": _text(raw.get("name"), 60),
                 "icon": _text(raw.get("icon"), 60),
                 "hidden": bool(raw.get("hidden")),
+                # items can belong to family members (None = automatic: not for shopping lists)
+                "people": raw.get("people") if isinstance(raw.get("people"), bool) else None,
             }
         )
         await self._commit("lists")

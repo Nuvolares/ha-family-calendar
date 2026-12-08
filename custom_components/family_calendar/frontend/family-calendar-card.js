@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.17.0";
+const VERSION = "0.17.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1102,6 +1102,17 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       root.addEventListener("click", (e) => this._onClick(e));
       root.addEventListener("keydown", (e) => this._onKey(e));
       root.addEventListener("change", (e) => this._onChange(e));
+      // the on-screen keyboard shrinks the screen: keep the card's height while typing
+      root.addEventListener("focusin", (e) => {
+        if (!e.target.matches?.("input:not([type=checkbox]), textarea") || !e.target.closest(".body") || !this._shell.style.height) return;
+        this._shell.style.height = `${this._shell.getBoundingClientRect().height}px`;
+        this._frozen = true;
+      });
+      root.addEventListener("focusout", () => setTimeout(() => {
+        if (!this._frozen || this._typingIn()) return;
+        this._frozen = false;
+        this._render();
+      }, 300));
     }
     const t = this._theme();
     const card = root.querySelector("ha-card");
@@ -1109,7 +1120,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const panel = this._panel();
     // the Overview never scrolls: at most one screen high, also as a normal card
     const height = this._config.height || (panel || this._tab === "overview" ? "calc(100dvh - var(--header-height, 56px))" : "");
-    this._shell.style.cssText = `--fc-accent:${t.accent};--fc-accent2:${t.accent2};${height ? `height:${esc(height)};` : ""}`;
+    const h = this._frozen && this._typingIn() ? this._shell.style.height : height;
+    this._shell.style.cssText = `--fc-accent:${t.accent};--fc-accent2:${t.accent2};${h ? `height:${esc(h)};` : ""}`;
     this._shell.classList.toggle("fixed", !!height);
     this._shell.classList.toggle("panel", panel);
     card.classList.toggle("is-panel", panel);
@@ -1225,8 +1237,17 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     fab.classList.toggle("off", doodle && !this._dzState().strokes.length);
   }
 
+  /** The text field in the card someone is typing in (the on-screen keyboard is open). */
+  _typingIn() {
+    const el = this.shadowRoot.activeElement;
+    return el && el.matches("input:not([type=checkbox]), textarea") && el.closest(".body") ? el : null;
+  }
+
   _renderBody() {
     const body = this.shadowRoot.querySelector(".body");
+    // keep the field someone is typing in: same field, text and cursor after the redraw
+    const typing = this._typingIn();
+    const keep = typing && { form: typing.form?.dataset.form, list: typing.form?.dataset.list || "", name: typing.name, value: typing.value, a: typing.selectionStart, b: typing.selectionEnd };
     const scrolls = [...body.querySelectorAll(".scroll")].map((el) => el.scrollTop);
     if (this._error) {
       body.innerHTML = `<div class="empty"><ha-icon icon="mdi:calendar-alert"></ha-icon><p>${esc(this._error)}</p></div>`;
@@ -1247,6 +1268,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     else { clearTimeout(this._ovTimer); cancelAnimationFrame(this._ovRaf); }
     this._updateFab();
     body.querySelectorAll(".scroll").forEach((el, i) => { if (scrolls[i] != null) el.scrollTop = scrolls[i]; });
+    if (keep) {
+      const field = [...body.querySelectorAll(`form[data-form="${keep.form}"] [name="${keep.name}"]`)].find((f) => (f.form?.dataset.list || "") === keep.list);
+      if (field) {
+        field.value = keep.value;
+        field.focus({ preventScroll: true });
+        try { field.setSelectionRange(keep.a, keep.b); } catch { /* not a text field */ }
+      }
+    }
     this._placeNowLine();
   }
 
@@ -1616,6 +1645,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       .sort((a, b) => this._todoName(a).localeCompare(this._todoName(b)));
   }
 
+  /** Can this list's items belong to family members? Shopping and grocery lists: no (unless switched on). */
+  _listPeople(x) {
+    if (!x) return false;
+    if (typeof x.people === "boolean") return x.people;
+    const attr = this._hass?.states[x.entity]?.attributes.friendly_name || "";
+    return !/shop|grocer|einkauf|cart|market|store/i.test(`${x.entity} ${x.name} ${attr}`);
+  }
+
   _todoVisible() {
     return this._todoAll().filter((x) => !x.hidden);
   }
@@ -1669,7 +1706,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _whoBtn(entity, item, size) {
-    if (!this._members().length) return "";
+    if (!this._members().length || !this._listPeople(this._todoAll().find((x) => x.entity === entity))) return "";
     const who = this._itemWho(entity, item.uid);
     return `<button class="iwho ${who.length ? "" : "none"}" data-a="item-who" data-id="${esc(item.uid)}" data-list="${esc(entity)}" title="${who.length ? esc(who.map((m) => m.name).join(", ")) : "Who is it for?"}" style="--s:${size}px">${who.length ? who.map((m) => this._avatar(m, size)).join("") : `<ha-icon icon="mdi:account-plus-outline"></ha-icon>`}</button>`;
   }
@@ -1864,7 +1901,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._ovRO = new ResizeObserver(() => {
         if (this._tab !== "overview" || sizeKey() === this._ovSize) return;
         clearTimeout(this._ovRsz);
-        this._ovRsz = setTimeout(() => this._tab === "overview" && sizeKey() !== this._ovSize && this._renderBody(), 120);
+        const later = () => {
+          if (this._tab !== "overview" || sizeKey() === this._ovSize) return;
+          if (this._typingIn()) { this._ovRsz = setTimeout(later, 500); return; } // keyboard open
+          this._renderBody();
+        };
+        this._ovRsz = setTimeout(later, 120);
       });
       this._ovRO.observe(body);
     }
@@ -2817,8 +2859,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const name = form.querySelector("[name=name]").value;
       const icon = form.querySelector("[name=icon]").value;
       const hidden = !form.querySelector("[name=show]").checked;
+      const people = form.querySelector("[name=people]").checked;
       try {
-        await this._call("todo/save", { list: { entity: x.entity, name, icon, hidden } });
+        await this._call("todo/save", { list: { entity: x.entity, name, icon, hidden, people } });
         this._closeDialog();
         if (this._form?.type === "settings") this._renderForm();
       } catch { /* toast shown */ }
@@ -3289,6 +3332,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="hint">Leave empty to use the list's own name.</div>
         <div class="row"><span class="lbl">Icon</span><select name="icon">${icons.map((i) => `<option value="${i}" ${x.icon === i ? "selected" : ""}>${i ? i.replace("mdi:", "").replace("-outline", "") : "— automatic —"}</option>`).join("")}</select></div>
         <div class="row"><label class="tog"><input type="checkbox" name="show" ${x.hidden ? "" : "checked"}><span></span>Show in the Lists tab</label></div>
+        <div class="row"><label class="tog"><input type="checkbox" name="people" ${this._listPeople(x) ? "checked" : ""}><span></span>Items can belong to family members</label></div>
+        <div class="hint">Shows a person button on each item, e.g. for a to-do list. Off by default for shopping and grocery lists.</div>
         <div class="df">${x.stored ? `<button class="pill" type="button" data-a="reset-list"><ha-icon icon="mdi:restore"></ha-icon>Reset</button>` : ""}<span class="grow"></span><button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>`);
   }
 
@@ -4035,6 +4080,7 @@ ha-card.is-panel { border-radius:0; }
 .ov-cal .ovt { font-size:17px; }
 .ov-calb { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
 .ov-calb .dgrid { min-height:0; }
+.ov-calb .month, .ov-calb .day { background:none; border:none; border-radius:0; padding:0; }
 .ov-calb .grid { grid-template-rows:repeat(var(--weeks), minmax(0, 1fr)); min-height:0; }
 .ov-calb .scroll { overflow:hidden; }
 .ovt { display:flex; align-items:center; gap:8px; border:none; background:none; color:var(--fc-text); font:inherit; font-size:15px; font-weight:600; padding:0; cursor:pointer; min-width:0; }
