@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3 – 2026-12-07
+
+- Doodles + Panel app: only the drawing board blocks swipes again, so you can swipe away from the Doodles page anywhere else (tools, gallery, around the board). The whole-card block from 0.10.2 is removed.
+
 ## 0.10.2 – 2026-12-07
 
 - Doodles + Panel app: while the Doodles tab is open the whole card is marked `data-panel-noswipe`, so a finger stroke that starts next to the drawing board (or on the tools) no longer swipes to another view.
