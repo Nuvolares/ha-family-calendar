@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.19.0";
+const VERSION = "0.20.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -486,6 +486,34 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const watch = [this._config?.weather_entity, ...(this._data?.members || []).map((m) => m.person)].filter(Boolean);
     if (watch.some((id) => old.states[id] !== hass.states[id])) this._renderHeader();
     if (this._tab === "lists" || this._tab === "overview") this._syncTodoSubs();
+    this._bellCheck();
+    if (this._bellEl && !this._bellEl._img) this._bellEl.hass = hass;
+  }
+
+  /** Is the doorbell ringing? (Settings → Overview → Doorbell) */
+  _ringing() {
+    const s = this._screen();
+    const st = s.bell_entity && this._hass?.states[s.bell_entity];
+    if (!st) return false;
+    if (s.bell_entity.startsWith("event.")) {
+      // event entities keep the time of the last ring: show it for a while after that
+      const t = Date.parse(st.state);
+      return !Number.isNaN(t) && Date.now() - t < (Number(s.bell_hold) || 60) * 1000;
+    }
+    return String(st.state).toLowerCase() === String(s.bell_state || "on").trim().toLowerCase();
+  }
+
+  /** Doorbell started or stopped ringing: swap the Overview's doodles and the camera. */
+  _bellCheck() {
+    if (!this._data) return;
+    const ring = this._ringing();
+    clearTimeout(this._bellT);
+    if (ring && this._screen().bell_entity?.startsWith("event.")) this._bellT = setTimeout(() => this._bellCheck(), 2000);
+    if (ring === !!this._ring) return;
+    this._ring = ring;
+    this._ringAt = ring ? new Date() : null;
+    if (!ring) this._bellEl = null; // stop streaming
+    if (this._tab === "overview") this._renderBody();
   }
 
   /** Set by HA when the card is the single card of a Panel view. */
@@ -612,6 +640,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       tabs: order, hidden, home: s.home || "", idle: Number(s.idle || 0), ov_view: s.ov_view || "day",
       ov_widgets: Array.isArray(s.ov_widgets) ? s.ov_widgets : OV_WIDGETS.map(([k]) => k),
       ov_lists: s.ov_lists || [], ov_doodles: Number(s.ov_doodles || 5),
+      bell_entity: s.bell_entity || "", bell_state: s.bell_state || "on", bell_camera: s.bell_camera || "", bell_hold: Number(s.bell_hold || 60),
     };
   }
 
@@ -678,6 +707,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }
       this._checkNewDoodles();
       this._openDoodleFromLink();
+      this._ring = this._ringing();
+      if (this._ring && !this._ringAt) this._ringAt = new Date();
     } catch (err) {
       if (token !== this._fetchToken) return;
       this._error = this._wsError(err);
@@ -1810,8 +1841,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _overviewHtml() {
     const s = this._screenFull();
     const showCal = s.ov_view !== "none";
-    const make = { doodles: () => this._ovDoodles(), chores: () => this._ovChores(), meals: () => this._ovMeals(), lists: () => this._ovLists() };
-    const side = OV_WIDGETS.filter(([k]) => s.ov_widgets.includes(k)).map(([k]) => make[k]()).join("");
+    // while the doorbell rings, its camera takes the doodles' place (or comes first)
+    const make = { doodles: () => (this._ring ? this._ovBell() : this._ovDoodles()), chores: () => this._ovChores(), meals: () => this._ovMeals(), lists: () => this._ovLists() };
+    const side = (this._ring && !s.ov_widgets.includes("doodles") ? this._ovBell() : "") + OV_WIDGETS.filter(([k]) => s.ov_widgets.includes(k)).map(([k]) => make[k]()).join("");
     if (!showCal && !side) return `<div class="empty"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon><p>Nothing picked for the Overview yet.<br>Choose what it shows in Settings → Overview.</p></div>`;
     let cal = "";
     if (showCal) {
@@ -1820,6 +1852,40 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       cal = this._ovBox(`ov-cal v-${this._cv()}`, "mdi:calendar-month-outline", title, "calendar", `<div class="ov-calb">${inner}</div>`, nav);
     }
     return `<div class="ov ${showCal ? "" : "nocal"} ${side ? "" : "noside"}">${cal}${side ? `<div class="ov-side">${side}</div>` : ""}</div>`;
+  }
+
+  _ovBell() {
+    const cam = this._screen().bell_camera;
+    const name = cam ? this._hass.states[cam]?.attributes.friendly_name || cam : "";
+    const open = cam ? `<button class="pill" data-a="more" data-entity="${esc(cam)}"><ha-icon icon="mdi:fullscreen"></ha-icon><span>Open</span></button>` : "";
+    return `<div class="ovw ovbell"><div class="ovh"><span class="ovt"><ha-icon icon="mdi:doorbell-video"></ha-icon><span>Someone's at the door</span></span><span class="grow"></span>${open}</div>
+      <div class="ov-stage ov-bellstage">${cam ? "" : `<div class="bellnone"><ha-icon icon="mdi:bell-ring-outline"></ha-icon></div>`}</div>
+      <div class="ov-meta"><span class="ov-by"><ha-icon icon="mdi:cctv"></ha-icon><span>${esc(name || "Doorbell")}</span><small>· ${esc(this._time(this._ringAt || new Date()))}</small></span><span class="ringdot"></span></div></div>`;
+  }
+
+  /** The live camera of the doorbell: Home Assistant's own camera card (WebRTC/HLS), or the MJPEG stream. */
+  async _mountBell() {
+    const cam = this._screen().bell_camera;
+    if (!cam || !this.shadowRoot.querySelector(".ov-bellstage")) return;
+    if (!this._bellEl || this._bellEl._cam !== cam) {
+      let el = null;
+      try {
+        const helpers = await window.loadCardHelpers?.();
+        el = helpers ? await helpers.createCardElement({ type: "picture-entity", entity: cam, camera_view: "live", show_name: false, show_state: false, tap_action: { action: "none" }, hold_action: { action: "none" } }) : null;
+      } catch { el = null; }
+      if (!el) { el = document.createElement("img"); el._img = true; }
+      el._cam = cam;
+      el.classList.add("bellfeed");
+      if (!this._ring) return;
+      this._bellEl = el;
+    }
+    const el = this._bellEl;
+    if (el._img) {
+      const src = `/api/camera_proxy_stream/${cam}?token=${this._hass.states[cam]?.attributes.access_token || ""}`;
+      if (el.getAttribute("src") !== src) el.setAttribute("src", src);
+    } else el.hass = this._hass;
+    const stage = this.shadowRoot.querySelector(".ov-bellstage");
+    if (stage && el.parentNode !== stage) stage.appendChild(el);
   }
 
   _ovBox(cls, icon, title, tab, body, extra = "") {
@@ -1862,7 +1928,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const rows = [];
       for (const b of boxes) {
         const body = b.querySelector(".ovbody");
-        if (b.classList.contains("ovdz")) room -= Math.max(150, side.clientHeight * 0.22);
+        if (b.classList.contains("ovdz") || b.classList.contains("ovbell")) room -= Math.max(150, side.clientHeight * (b.classList.contains("ovbell") ? 0.4 : 0.22));
         else if (!body) room -= b.offsetHeight;
         else {
           const head = b.offsetHeight - body.offsetHeight;
@@ -1881,7 +1947,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         room -= add;
         r.b.style.flex = `0 0 ${Math.floor(r.head + r.give)}px`;
       });
-      const dz = side.querySelector(".ovdz");
+      const dz = side.querySelector(".ovbell, .ovdz");
       if (dz) dz.style.flex = "1 1 0";
     }
     // what doesn't fit in a box is counted in its "+N more"
@@ -1936,6 +2002,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       });
       this._ovRO.observe(body);
     }
+    this._mountBell();
     const canvas = this.shadowRoot.querySelector(".ov-canvas");
     const list = this._ovDoodleList();
     if (!canvas || !list.length) return;
@@ -1976,6 +2043,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /** Show doodle number k of the Overview (only the doodle box is redrawn). */
   _ovFlip(k) {
+    if (this._ring) return;
     this._ovIdx = k;
     this._ovPlayed = null;
     const box = this.shadowRoot.querySelector(".ovdz");
@@ -2622,6 +2690,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         ov_view: val("sc_ov_view", cur.ov_view),
         ov_doodles: Number(val("sc_ov_doodles", cur.ov_doodles)),
         ov_widgets: OV_WIDGETS.map(([k]) => k).filter((k) => root.querySelector(`[name="sc_w_${k}"]`)?.checked),
+        bell_entity: val("sc_bell_entity", cur.bell_entity),
+        bell_state: val("sc_bell_state", cur.bell_state),
+        bell_camera: val("sc_bell_camera", cur.bell_camera),
+        bell_hold: Number(val("sc_bell_hold", cur.bell_hold)),
         ov_lists: root.querySelector('input[name^="sc_l_"]')
           ? [...root.querySelectorAll('input[name^="sc_l_"]')].filter((el) => el.checked).map((el) => el.name.slice(5))
           : cur.ov_lists,
@@ -3456,12 +3528,38 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ${s.ov_widgets.includes("doodles") ? `<div class="form"><div class="row"><span class="lbl">Doodles</span><select name="sc_ov_doodles">${opt([1, 3, 5, 10].map((n) => [n, n === 1 ? "Only the newest" : `Newest ${n}, flipping through`]), s.ov_doodles)}</select></div></div>` : ""}
       ${s.ov_widgets.includes("lists") && lists.length ? `<div class="hint">Lists on the Overview (none ticked = all):</div>
         <div class="locks">${lists.map((x) => `<label class="lockrow"><input type="checkbox" name="sc_l_${esc(x.entity)}" ${s.ov_lists.includes(x.entity) ? "checked" : ""}><span>${esc(this._todoName(x))}</span></label>`).join("")}</div>` : ""}
+      ${this._bellSection(s, opt)}
       ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in the menu above.</div>`}`;
+  }
+
+  /** Settings → Overview → Doorbell. */
+  _bellSection(s, opt) {
+    const states = this._hass?.states || {};
+    const name = (id) => states[id]?.attributes.friendly_name || id;
+    const bellish = (id) => states[id]?.attributes.device_class === "doorbell" || /door|bell|ring|ding|klingel/i.test(`${id} ${name(id)}`);
+    const sensors = Object.keys(states).filter((id) => /^(binary_sensor|event|sensor|input_boolean|switch)\./.test(id))
+      .sort((a, b) => Number(bellish(b)) - Number(bellish(a)) || name(a).localeCompare(name(b)));
+    const cams = Object.keys(states).filter((id) => id.startsWith("camera.")).sort((a, b) => name(a).localeCompare(name(b)));
+    const isEvent = s.bell_entity.startsWith("event.");
+    const cur = s.bell_entity && states[s.bell_entity] ? states[s.bell_entity].state : "";
+    return `<div class="sec">Doorbell</div>
+      <div class="form">
+        <div class="row"><span class="lbl">Doorbell</span><select name="sc_bell_entity">${opt([["", "— none —"], ...sensors.map((id) => [id, `${name(id)} · ${id}`])], s.bell_entity)}</select></div>
+        ${s.bell_entity && !isEvent ? `<div class="row"><span class="lbl">Rings when</span><input name="sc_bell_state" value="${esc(s.bell_state)}" placeholder="on" autocomplete="off"></div>` : ""}
+        ${isEvent ? `<div class="row"><span class="lbl">Show for</span><select name="sc_bell_hold">${opt([15, 30, 60, 120, 300].map((n) => [n, n < 60 ? `${n} seconds` : `${n / 60} minute${n > 60 ? "s" : ""}`]), s.bell_hold)}</select></div>` : ""}
+        <div class="row"><span class="lbl">Camera</span><select name="sc_bell_camera">${opt([["", "— none —"], ...cams.map((id) => [id, name(id)])], s.bell_camera)}</select></div>
+      </div>
+      <div class="hint">${s.bell_entity
+        ? (isEvent ? "An event entity: the camera shows after each ring for the time picked above." : `While the doorbell's state is “${esc(s.bell_state)}” (it is “${esc(cur)}” right now), the Overview shows the camera live where the doodles are. When it changes back, the doodles return.`)
+        : "When someone rings, the Overview shows the doorbell camera live in place of the doodles, until the doorbell goes back to normal."}</div>`;
   }
 
   /** Save the screen settings (shown right away, stored for every screen). */
   _saveScreen(screen) {
     this._data.settings = { ...this._data.settings, screen };
+    this._bellEl = null;
+    this._ring = !this._ringing(); // force a fresh check below
+    this._bellCheck();
     this._render();
     this._renderForm();
     this._call("settings/save", { settings: { screen } }).catch(() => {});
@@ -4141,7 +4239,18 @@ ha-card.is-panel { border-radius:0; }
 .ovw { box-sizing:border-box; background:var(--fc-tint); border:1px solid var(--fc-line); border-radius:18px; padding:10px 12px 12px; display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden; }
 .ov-side > .ovw { flex:0 1 auto; }
 .ov-side > .ovmeals { flex:none; }
-.ov-side > .ovdz { flex:1 1 160px; min-height:150px; }
+.ov-side > .ovdz, .ov-side > .ovbell { flex:1 1 160px; min-height:150px; }
+.ovbell { border-color:var(--fc-accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--fc-accent) 35%, transparent); animation:bellglow 1.6s ease-in-out infinite; }
+.ovbell .ovt { cursor:default; }
+.ovbell .ovt ha-icon { animation:bellshake 1.2s ease-in-out infinite; transform-origin:50% 10%; }
+.ov-bellstage { background:#000; cursor:default; position:relative; }
+.ov-bellstage > .bellfeed { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:contain; --ha-card-border-radius:0; --ha-card-border-width:0; --ha-card-background:#000; }
+.bellnone { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--fc-accent); }
+.bellnone ha-icon { --mdc-icon-size:72px; animation:bellshake 1.2s ease-in-out infinite; }
+.ringdot { width:10px; height:10px; border-radius:50%; background:#e53935; animation:bellglow 1s ease-in-out infinite; }
+@keyframes bellglow { 50% { box-shadow:0 0 0 6px color-mix(in srgb, var(--fc-accent) 20%, transparent); } }
+@keyframes bellshake { 0%, 50%, 100% { transform:rotate(0); } 10%, 30% { transform:rotate(-14deg); } 20%, 40% { transform:rotate(14deg); } }
+@media (prefers-reduced-motion: reduce) { .ovbell, .ovbell .ovt ha-icon, .bellnone ha-icon, .ringdot { animation:none; } }
 .ovh { display:flex; align-items:center; gap:8px; margin-bottom:8px; flex:none; min-height:34px; }
 .ovh .ib { width:34px; height:34px; }
 .ovbody { flex:1 1 auto; min-height:0; overflow:hidden; }

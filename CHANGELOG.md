@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.0 – 2026-12-08
+
+- **Doorbell on the Overview:** pick a doorbell entity and a camera in Settings → Overview → Doorbell. While the doorbell is ringing (its state is the one you set, `on` by default), the Overview shows the camera live in the doodles' place, in the same card style with a glowing frame and a ringing bell. When the doorbell goes back to normal, the doodles return. **Open** shows the camera full screen.
+- Works with binary sensors, sensors, switches and input booleans (ringing = a chosen state) and with event entities (shown for a chosen time after each ring). The live picture uses Home Assistant's own camera card (WebRTC/HLS when available), with the MJPEG stream as fallback.
+
 ## 0.19.0 – 2026-12-08
 
 - **The header only shows what the page uses:** the calendar view switch (Month ▾) is only on the Calendar page; it slides in from the right when you open the Calendar and slides out to the right when you leave it. The family pills are shown on Calendar, Chores, Lists and Overview; on Meals and Doodles they slide up out of the way and the page grows into the space (and shrinks again when they slide back in).

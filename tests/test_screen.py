@@ -30,7 +30,18 @@ def test_keeps_valid_settings():
         "ov_widgets": ["doodles", "chores", "lists"],
         "ov_lists": ["todo.shopping_list", "todo.x"],
         "ov_doodles": 8,
+        "bell_entity": "",
+        "bell_state": "on",
+        "bell_camera": "",
+        "bell_hold": 60,
     }
+
+
+def test_doorbell():
+    out = screen.clean_screen({"bell_entity": "binary_sensor.front_door_ding", "bell_state": " ringing ", "bell_camera": "camera.front_door", "bell_hold": 1})
+    assert (out["bell_entity"], out["bell_state"], out["bell_camera"], out["bell_hold"]) == ("binary_sensor.front_door_ding", "ringing", "camera.front_door", 5)
+    bad = screen.clean_screen({"bell_entity": "not an entity", "bell_camera": "sensor.x", "bell_state": ""})
+    assert (bad["bell_entity"], bad["bell_camera"], bad["bell_state"]) == ("", "", "on")
 
 
 def test_drops_invalid_values():

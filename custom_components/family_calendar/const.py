@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "family_calendar"
 NAME = "Family Calendar"
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 
 STORAGE_KEY = DOMAIN
 STORAGE_VERSION = 1
