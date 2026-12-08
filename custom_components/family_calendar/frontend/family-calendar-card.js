@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.20.1";
+const VERSION = "0.20.2";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 

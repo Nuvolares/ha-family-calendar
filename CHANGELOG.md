@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.2 – 2026-12-08
+
+- **Own icon:** the integration ships its icon (`brand/icon.png`, `brand/icon@2x.png`), shown in Settings → Devices & services on Home Assistant 2026.3 and newer.
+
 ## 0.20.1 – 2026-12-08
 
 - **Doorbell: the last picture right away.** While the live stream starts, the box shows the last picture of the camera's device (e.g. its snapshot or last-event image entity; otherwise the camera's current still) with "Live in a moment…", then fades to the live picture once it plays. Pick another picture in Settings → Overview → Doorbell → *While loading*.
