@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.1 – 2026-12-07
+
+- Fix: the sender picked in "Who's sending this?" was lost when choosing "Who's it for?", so doodles went out as from "Family" (and the sender's own phone wasn't skipped).
+- After sending, the card says which phones were notified (or that there was none / a phone no longer exists in Home Assistant). Each notification is also written to the Home Assistant log, including failures.
+- Doodle notifications are no longer grouped, so each new doodle alerts on its own.
+
 ## 0.14.0 – 2026-12-07
 
 - **Phones belong to family members:** edit a person → *Phones* (their Home Assistant Companion apps).

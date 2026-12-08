@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.14.0";
+const VERSION = "0.14.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1733,7 +1733,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       (this._sentDoodles ||= new Set()).add(res.id);
       this._seenDoodles?.add(res.id);
       this._dz = { ...z, strokes: [], redo: [] };
-      this._toast("Doodle sent 💌");
+      const sent = (res.notified || []).map((p) => this._phoneName(p));
+      const gone = (res.missing || []).map((p) => this._phoneName(p));
+      this._toast(
+        (sent.length ? `Doodle sent 💌 Notified: ${sent.join(", ")}` : "Doodle saved 💌 No phone to notify")
+        + (gone.length ? ` · not found in Home Assistant: ${gone.join(", ")}` : ""),
+        8000,
+      );
       this._renderBody();
     } catch { /* toast shown */ }
   }
@@ -1928,13 +1934,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId } }));
   }
 
-  _toast(msg) {
+  _toast(msg, ms = 4000) {
     const t = this.shadowRoot.querySelector(".toast");
     if (!t) return;
     t.textContent = msg;
     t.classList.add("on");
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => t.classList.remove("on"), 4000);
+    this._toastTimer = setTimeout(() => t.classList.remove("on"), ms);
   }
 
   /* drag across month days (mouse) to pick a range */
@@ -2290,7 +2296,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "submit": return this._submit(el);
       case "dn-here": e.preventDefault?.(); return this._saveDoodleNotify(window.location.pathname);
       case "dz-send-as": return this._askRecipient(d.id);
-      case "dz-send-to": this._closeDialog(); return this._sendDoodle(this._form?.from || "", d.id);
+      case "dz-send-to": {
+        const from = this._form?.from || "";
+        this._closeDialog();
+        return this._sendDoodle(from, d.id);
+      }
       case "pin-key": return this._pinKey(d.v);
       case "pin-new": this._readForm(); f.pinEdit = { mode: this._lockSettings().pin_set ? "change" : "new", locked: [...(this._lockSettings().locked?.length ? this._lockSettings().locked : LOCK_DEFAULT)] }; this._renderForm(); return;
       case "pin-cancel": f.pinEdit = null; this._renderForm(); return;

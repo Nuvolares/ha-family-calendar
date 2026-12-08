@@ -655,19 +655,25 @@ class FamilyData:
         result = await self.doodles.async_save(doodle, raw.get("png"), sender["name"] if sender else "family")
         await self._commit("doodles")
         self.hass.bus.async_fire(f"{DOMAIN}_doodle", {"id": doodle["id"], "by": doodle["by"], "file": result["file"]})
-        self.hass.async_create_task(self._notify_doodle(doodle["id"], result["file"], sender, self.member(doodle["to"])))
+        # which phones get it: shown right away in the card, sent in the background
+        conf = self.data["settings"].get("doodle_notify") or {}
+        wanted = notify_targets(self.members, sender, self.member(doodle["to"]), conf.get("targets"))
+        targets = [t for t in wanted if self.hass.services.has_service("notify", t)]
+        result["notified"] = targets
+        result["missing"] = [t for t in wanted if t not in targets]  # phones that no longer exist in HA
+        if targets:
+            self.hass.async_create_task(self._notify_doodle(doodle["id"], result["file"], sender, self.member(doodle["to"]), targets))
+        else:
+            _LOGGER.info("Doodle %s saved; no phones to notify (missing: %s)", doodle["id"], result["missing"])
         return result
 
-    async def _notify_doodle(self, doodle_id: str, file: str, sender: dict | None, to: dict | None) -> None:
+    async def _notify_doodle(self, doodle_id: str, file: str, sender: dict | None, to: dict | None, targets: list[str]) -> None:
         """Push a notification (with the picture) to the family's phones; tapping it plays the doodle.
 
         For one person: only their phones. For everyone: every family member's phones.
         The sender's own phones never get it.
         """
         conf = self.data["settings"].get("doodle_notify") or {}
-        targets = notify_targets(self.members, sender, to, conf.get("targets"))
-        if not targets:
-            return
         name = sender["name"] if sender else ""
         url = conf.get("url") or "/lovelace"
         url = f"{url}{'&' if '?' in url else '?'}doodle={doodle_id}"
@@ -682,20 +688,18 @@ class FamilyData:
                 "image": self.doodles.media_url(f"{file}.png"),
                 "url": url,  # iOS
                 "clickAction": url,  # Android
-                "group": "family-doodles",
                 "tag": f"doodle-{doodle_id}",
                 "push": {"sound": "default"},
                 "channel": "Family doodles",
             },
         }
         for target in targets:
-            if not self.hass.services.has_service("notify", target):
-                _LOGGER.debug("Doodle notification: notify.%s does not exist (any more)", target)
-                continue
             try:
-                await self.hass.services.async_call("notify", target, payload, blocking=False)
-            except HomeAssistantError as err:
-                _LOGGER.warning("Doodle notification to notify.%s failed: %s", target, err)
+                # blocking: so a failure is written to the Home Assistant log
+                await self.hass.services.async_call("notify", target, payload, blocking=True)
+                _LOGGER.info("Doodle %s: notification sent to notify.%s", doodle_id, target)
+            except Exception as err:  # noqa: BLE001 - log every failure of a phone, keep going
+                _LOGGER.warning("Doodle %s: notification to notify.%s failed: %s", doodle_id, target, err)
 
     async def get_doodle(self, doodle_id: str) -> dict[str, Any]:
         return await self.doodles.async_get(doodle_id)
