@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.12.0";
+const VERSION = "0.13.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -561,6 +561,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._data = data;
       this._error = "";
       this._checkNewDoodles();
+      this._openDoodleFromLink();
     } catch (err) {
       if (token !== this._fetchToken) return;
       this._error = this._wsError(err);
@@ -1725,6 +1726,22 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     } catch { /* toast shown */ }
   }
 
+  /** A phone notification opens the dashboard with ?doodle=<id>: play it, then tidy the address. */
+  _openDoodleFromLink() {
+    if (this._linkDone) return;
+    this._linkDone = true;
+    let id = "";
+    try { id = new URLSearchParams(window.location.search).get("doodle") || ""; } catch { /* ignore */ }
+    if (!/^[a-f0-9]{6,32}$/.test(id)) return;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("doodle");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    } catch { /* ignore */ }
+    this._seenDoodles?.add(id);
+    this._openDoodle(id, true);
+  }
+
   /** Pop up doodles that arrived from another screen. */
   _checkNewDoodles() {
     const list = this._data?.doodles || [];
@@ -2074,6 +2091,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _onDialogChange(e) {
     const name = e.target.name;
     if (!this._form) return;
+    if (name?.startsWith("dn_")) {
+      this._saveDoodleNotify();
+      return;
+    }
     if (name?.startsWith("lock_") && !this._form.pinEdit) {
       // which features the PIN protects (Settings is always protected)
       const root = this._dlgRoot();
@@ -2245,6 +2266,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         return;
       }
       case "submit": return this._submit(el);
+      case "dn-here": e.preventDefault?.(); return this._saveDoodleNotify(window.location.pathname);
       case "dz-send-as": this._closeDialog(); return this._sendDoodle(d.id);
       case "pin-key": return this._pinKey(d.v);
       case "pin-new": this._readForm(); f.pinEdit = { mode: this._lockSettings().pin_set ? "change" : "new", locked: [...(this._lockSettings().locked?.length ? this._lockSettings().locked : LOCK_DEFAULT)] }; this._renderForm(); return;
@@ -2795,6 +2817,29 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._settingsForm();
   }
 
+  /** Phones (Companion app) that get a notification with the picture when a doodle is sent. */
+  _doodleNotifySection() {
+    const conf = this._data?.settings?.doodle_notify || { targets: [], url: "" };
+    const phones = Object.keys(this._hass?.services?.notify || {}).filter((s) => s.startsWith("mobile_app_")).sort();
+    if (!phones.length) {
+      return `<div class="hint">No phones found. Install the Home Assistant Companion app on a phone and sign in; it then appears here.</div>`;
+    }
+    const nice = (svc) => svc.replace(/^mobile_app_/, "").split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    const here = window.location.pathname;
+    return `<div class="hint">Ticked phones get a notification (with sound and the picture) for every new doodle. Tapping it opens the dashboard and plays the drawing.</div>
+      <div class="locks">${phones.map((svc) => `<label class="lockrow"><input type="checkbox" name="dn_${esc(svc)}" ${conf.targets.includes(svc) ? "checked" : ""}><span>${esc(nice(svc))}<small class="hint"> · notify.${esc(svc)}</small></span></label>`).join("")}</div>
+      ${conf.targets.length ? `<div class="hint">Opens: ${esc(conf.url || "(default dashboard)")}${conf.url !== here ? ` <a href="#" data-a="dn-here">Use this page</a>` : ""}</div>` : ""}`;
+  }
+
+  _saveDoodleNotify(urlOverride) {
+    const root = this._dlgRoot();
+    const conf = this._data?.settings?.doodle_notify || { targets: [], url: "" };
+    const targets = [...root.querySelectorAll('input[name^="dn_"]')].filter((el) => el.checked).map((el) => el.name.slice(3));
+    // the page the notification opens: this dashboard view (where the card is), unless chosen before
+    const url = urlOverride || conf.url || window.location.pathname;
+    this._call("settings/save", { settings: { doodle_notify: { targets, url } } }).then(() => setTimeout(() => this._renderForm(), 400)).catch(() => {});
+  }
+
   _lockSection() {
     const st = this._lockSettings();
     const f = this._form;
@@ -2879,6 +2924,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           <button class="ib mini" data-a="edit-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:pencil"></ha-icon></button>
           <button class="ib mini" data-a="delete-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:delete-outline"></ha-icon></button></div>`).join("") || `<div class="none">No one yet. Add each family member to give them a color.</div>`}
         <button class="pill wide" data-a="new-member"><ha-icon icon="mdi:account-plus"></ha-icon>Add family member</button>
+        <div class="sec">Doodle notifications</div>
+        ${this._doodleNotifySection()}
         <div class="sec">Parent lock</div>
         ${this._lockSection()}
         <div class="sec">Family calendar</div>

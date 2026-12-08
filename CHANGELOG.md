@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0 – 2026-12-07
+
+- **Doodle notifications to phones:** Settings → *Doodle notifications* lists the Home Assistant Companion apps (`notify.mobile_app_*`). Ticked phones get a notification with sound and the doodle's picture for every new doodle.
+- **Tap the notification and the doodle plays:** it opens the dashboard (the page where you switched the notifications on) and the card draws the doodle stroke by stroke.
+
 ## 0.12.0 – 2026-12-07
 
 - **Doodles are saved as files in the media folder:** Media → My media → **doodles** (`/media/doodles`). Each doodle is a PNG picture (viewable in Home Assistant's media browser) plus a small `.json` with the strokes for playback (not listed by the media browser).

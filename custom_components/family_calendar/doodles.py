@@ -96,6 +96,12 @@ class DoodleFiles:
         items.sort(key=lambda m: m["created"], reverse=True)
         return items
 
+    def media_url(self, filename: str) -> str:
+        """URL of a doodle file for the Companion app ('/media/<media dir key>/doodles/<file>')."""
+        dirs = getattr(self.hass.config, "media_dirs", None) or {}
+        key = next((k for k, v in dirs.items() if Path(v) == self.folder.parent), "local")
+        return f"/media/{key}/{FOLDER}/{filename}"
+
     def _path(self, doodle_id: str) -> Path:
         if not ID_RE.match(doodle_id or ""):
             raise DoodleError("Unknown doodle")

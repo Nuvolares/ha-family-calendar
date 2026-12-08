@@ -37,7 +37,8 @@ It is one custom integration that also serves its own dashboard card (`custom:fa
 - **Send** (the round button in the corner) asks who is sending it, with big picture tiles, and saves the doodle. Every other screen with the card shows it as a pop-up that **plays the drawing back** stroke by stroke (turn this off with `doodle_popup: false`).
 - **Recent doodles** are listed under the board: tap one to play it again or delete it.
 - **Saved in your media folder:** every doodle is a PNG in **Media → My media → doodles** (`/media/doodles`, viewable in Home Assistant's media browser) plus a small `.json` with the strokes for playback. Nothing is deleted automatically: delete a doodle in the card, or delete its picture in the media browser.
-- Each sent doodle also fires a `family_calendar_doodle` event in Home Assistant (with `id` and `by`), e.g. to send a phone notification.
+- **Phone notifications:** Settings → *Doodle notifications* lists your Home Assistant Companion apps. Ticked phones get a notification with sound and the doodle's picture; tapping it opens the dashboard and plays the drawing stroke by stroke.
+- Each sent doodle also fires a `family_calendar_doodle` event in Home Assistant (with `id`, `by` and `file`) for your own automations.
 
 **Parent lock**
 - **Settings → Parent lock:** set a 4–8 digit PIN and tick what it protects: creating/editing/deleting chores, un-checking done chores, creating/editing/deleting rewards, redeeming rewards, events, the meal plan, deleting doodles. **Settings is always protected** once a PIN is set.

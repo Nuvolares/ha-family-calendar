@@ -520,6 +520,7 @@ class FamilyData:
             "pin_set": self.pin_set,
             "locked": self.locked_features,
             "unlock_minutes": UNLOCK_MINUTES,
+            "doodle_notify": self.data["settings"].get("doodle_notify") or {"targets": [], "url": ""},
         }
 
     def is_unlocked(self, token: str | None) -> bool:
@@ -586,6 +587,12 @@ class FamilyData:
             if entity and (not entity.startswith("calendar.") or entity.startswith("calendar.family_calendar")):
                 raise FamilyError("Pick another calendar entity for the family events")
             self.data["settings"]["family_calendar"] = entity
+        if isinstance(raw.get("doodle_notify"), dict):
+            # phones (notify.mobile_app_*) that get a notification for new doodles, and the dashboard to open
+            dn = raw["doodle_notify"]
+            targets = [t for t in dict.fromkeys(dn.get("targets") or []) if re.fullmatch(r"[a-z0-9_]{1,80}", str(t))]
+            url = _text(dn.get("url"), 200)
+            self.data["settings"]["doodle_notify"] = {"targets": targets, "url": url if url.startswith("/") else ""}
         await self._commit("settings")
         return self.public_settings()
 
@@ -642,7 +649,38 @@ class FamilyData:
         result = await self.doodles.async_save(doodle, raw.get("png"), sender["name"] if sender else "family")
         await self._commit("doodles")
         self.hass.bus.async_fire(f"{DOMAIN}_doodle", {"id": doodle["id"], "by": doodle["by"], "file": result["file"]})
+        self.hass.async_create_task(self._notify_doodle(doodle["id"], result["file"], sender["name"] if sender else ""))
         return result
+
+    async def _notify_doodle(self, doodle_id: str, file: str, sender: str) -> None:
+        """Push a notification (with the picture) to the chosen phones; tapping it plays the doodle."""
+        conf = self.data["settings"].get("doodle_notify") or {}
+        targets = conf.get("targets") or []
+        if not targets:
+            return
+        url = conf.get("url") or "/lovelace"
+        url = f"{url}{'&' if '?' in url else '?'}doodle={doodle_id}"
+        payload = {
+            "title": f"New doodle from {sender} 💌" if sender else "New family doodle 💌",
+            "message": "Tap to watch it being drawn ✏️",
+            "data": {
+                "image": self.doodles.media_url(f"{file}.png"),
+                "url": url,  # iOS
+                "clickAction": url,  # Android
+                "group": "family-doodles",
+                "tag": f"doodle-{doodle_id}",
+                "push": {"sound": "default"},
+                "channel": "Family doodles",
+            },
+        }
+        for target in targets:
+            if not self.hass.services.has_service("notify", target):
+                _LOGGER.debug("Doodle notification: notify.%s does not exist (any more)", target)
+                continue
+            try:
+                await self.hass.services.async_call("notify", target, payload, blocking=False)
+            except HomeAssistantError as err:
+                _LOGGER.warning("Doodle notification to notify.%s failed: %s", target, err)
 
     async def get_doodle(self, doodle_id: str) -> dict[str, Any]:
         return await self.doodles.async_get(doodle_id)

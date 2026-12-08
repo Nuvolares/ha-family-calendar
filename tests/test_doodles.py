@@ -87,3 +87,9 @@ def test_bad_input_is_refused():
             pass
         else:
             raise AssertionError("path accepted")
+
+
+def test_media_url_for_phone_notifications():
+    with tempfile.TemporaryDirectory() as tmp:
+        files = doodles.DoodleFiles(FakeHass(tmp))
+        assert files.media_url("2026-12-07_1520_alex_abc.png") == "/media/local/doodles/2026-12-07_1520_alex_abc.png"
