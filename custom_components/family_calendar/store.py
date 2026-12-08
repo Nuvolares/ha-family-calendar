@@ -23,6 +23,7 @@ from homeassistant.util import dt as dt_util
 from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
 from .doodles import GALLERY, DoodleFiles, notify_targets
+from .screen import clean_screen
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -525,6 +526,7 @@ class FamilyData:
             "locked": self.locked_features,
             "unlock_minutes": UNLOCK_MINUTES,
             "doodle_notify": self.data["settings"].get("doodle_notify") or {"targets": [], "url": ""},
+            "screen": self.data["settings"].get("screen") or {},
         }
 
     def is_unlocked(self, token: str | None) -> bool:
@@ -597,6 +599,8 @@ class FamilyData:
             targets = [t for t in dict.fromkeys(dn.get("targets") or []) if re.fullmatch(r"[a-z0-9_]{1,80}", str(t))]
             url = _text(dn.get("url"), 200)
             self.data["settings"]["doodle_notify"] = {"targets": targets, "url": url if url.startswith("/") else ""}
+        if isinstance(raw.get("screen"), dict):
+            self.data["settings"]["screen"] = clean_screen(raw["screen"])
         await self._commit("settings")
         return self.public_settings()
 

@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.15.0";
+const VERSION = "0.16.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -313,6 +313,7 @@ const CHORE_EMOJIS = ["", "🛏️", "🧹", "🧺", "🍽️", "🗑️", "🐶
 const COLORS = ["#4f8ef7", "#f2709c", "#34c38f", "#f7a23b", "#9b6cf2", "#f25f5c", "#2ec4d6", "#c2a83e", "#7f8c9a", "#e86ad6"];
 const TIMES = [["", "Any time"], ["morning", "Morning"], ["afternoon", "Afternoon"], ["evening", "Evening"]];
 const TABS = {
+  overview: { icon: "mdi:view-dashboard-outline", label: "Overview" },
   calendar: { icon: "mdi:calendar-month", label: "Calendar" },
   chores: { icon: "mdi:check-circle-outline", label: "Chores" },
   lists: { icon: "mdi:format-list-checks", label: "Lists" },
@@ -320,6 +321,10 @@ const TABS = {
   doodles: { icon: "mdi:draw", label: "Doodles" },
 };
 const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["schedule", "Schedule"]];
+// Overview: the calendar on the left, these boxes stacked on the right (in this order)
+const OV_WIDGETS = [["doodles", "Doodles (newest, flipping through)"], ["chores", "Today's chores"], ["meals", "Today's meals"], ["lists", "Lists (to-dos, shopping)"]];
+const ACTIVITY = ["pointerdown", "keydown", "wheel", "touchstart"];
+const IDLE_CHOICES =[[0, "Never"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [600, "10 minutes"], [1800, "30 minutes"]];
 const LOCK_LABELS = {
   settings: "Settings (family, calendars, lists, this lock)",
   chores: "Create, edit and delete chores",
@@ -343,7 +348,7 @@ const WEATHER_ICONS = {
 const DEFAULTS = {
   title: "",
   default_view: "month",
-  tabs: ["calendar", "chores", "lists", "meals", "doodles"],
+  tabs: ["calendar", "chores", "lists", "meals", "doodles", "overview"],
   doodle_popup: true, // show doodles sent from another screen (played back)
   doodle_popup_seconds: 30,
   theme: "auto",
@@ -429,7 +434,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ],
       computeLabel: (s) => ({
         title: "Title (optional)", default_view: "Start view", first_day: "Week starts on", theme: "Theme", background: "Background",
-        time_format: "Time format", holidays: "Holidays", hide_tabs: "Hide tabs", weather_entity: "Weather (header)", height: "Height (e.g. 720px, empty = auto)",
+        time_format: "Time format", holidays: "Holidays", hide_tabs: "Hide tabs (once the menu is sorted in the card's Settings, that wins)",weather_entity: "Weather (header)", height: "Height (e.g. 720px, empty = auto)",
         month_max_events: "Events per day (month)", day_start_hour: "Day/Week grid from (hour, widens when needed)", day_end_hour: "Day/Week grid until (hour, widens when needed)",
         week_layout: "Week layout",
         effects: "Theme animation (falling snow, leaves...)", show_clock: "Show clock", doodle_popup: "Pop up new doodles from other screens",
@@ -472,7 +477,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     // Re-render the header only when something it shows changed.
     const watch = [this._config?.weather_entity, ...(this._data?.members || []).map((m) => m.person)].filter(Boolean);
     if (watch.some((id) => old.states[id] !== hass.states[id])) this._renderHeader();
-    if (this._tab === "lists") this._syncTodoSubs();
+    if (this._tab === "lists" || this._tab === "overview") this._syncTodoSubs();
   }
 
   /** Set by HA when the card is the single card of a Panel view. */
@@ -500,11 +505,21 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._clock = setInterval(() => this._tick(), 20000);
     this._up = () => this._endDrag();
     window.addEventListener("pointerup", this._up);
+    // any touch, click or key anywhere on the page counts as "someone is using it"
+    this._lastAct = Date.now();
+    this._act ||= () => { this._lastAct = Date.now(); };
+    for (const t of ACTIVITY) window.addEventListener(t, this._act, { capture: true, passive: true });
+    clearInterval(this._idleTimer);
+    this._idleTimer = setInterval(() => this._idleCheck(), 5000);
   }
 
   disconnectedCallback() {
     this._dropTodoSubs();
     clearInterval(this._clock);
+    clearInterval(this._idleTimer);
+    clearTimeout(this._ovTimer);
+    cancelAnimationFrame(this._ovRaf);
+    for (const t of ACTIVITY) window.removeEventListener(t, this._act, { capture: true });
     window.removeEventListener("pointerup", this._up);
     this._unsub?.then?.((u) => u()).catch(() => {});
     this._unsub = null;
@@ -548,7 +563,93 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     let end = addDays(this._cursor, Number(this._config.schedule_days) + 1);
     if (grid.end > end) end = grid.end;
     if (addDays(ws, 7) > end) end = addDays(ws, 7);
-    return { start: ymd(start), end: ymd(end) };
+    let from = ymd(start), to = ymd(end);
+    if (this._tab === "overview") {
+      // the Overview's chores and meals are always today's, wherever the calendar is
+      const today = this._today(), tomorrow = ymd(addDays(new Date(), 1));
+      if (today < from) from = today;
+      if (tomorrow > to) to = tomorrow;
+    }
+    return { start: from, end: to };
+  }
+
+  /* ---------- screen: menu order, home screen, going back after idle ---------- */
+
+  /** Shared screen settings (Settings → Menu & home screen). */
+  _screen() {
+    return this._data?.settings?.screen || {};
+  }
+
+  /** Menu order and hidden pages: from Settings, else from the card's YAML (tabs / hide_tabs). */
+  _menuState() {
+    const s = this._screen();
+    const custom = !!(s.tabs?.length || s.hidden?.length);
+    const order = (custom ? s.tabs || [] : this._config.tabs).filter((t) => TABS[t]);
+    for (const t of Object.keys(TABS)) if (!order.includes(t)) order.push(t);
+    const hidden = custom ? (s.hidden || []).filter((t) => TABS[t]) : order.filter((t) => !this._config.tabs.includes(t));
+    return { order, hidden };
+  }
+
+  _tabs() {
+    const { order, hidden } = this._menuState();
+    const tabs = order.filter((t) => !hidden.includes(t));
+    return tabs.length ? tabs : ["calendar"];
+  }
+
+  /** Every setting of the screen, filled with the current values (what gets saved). */
+  _screenFull() {
+    const s = this._screen();
+    const { order, hidden } = this._menuState();
+    return {
+      tabs: order, hidden, home: s.home || "", idle: Number(s.idle || 0), ov_view: s.ov_view || "week",
+      ov_widgets: Array.isArray(s.ov_widgets) ? s.ov_widgets : OV_WIDGETS.map(([k]) => k),
+      ov_lists: s.ov_lists || [], ov_doodles: Number(s.ov_doodles || 5),
+    };
+  }
+
+  /** The home screen: [tab, calendar view or ""]. */
+  _home() {
+    const tabs = this._tabs();
+    let [tab, view = ""] = (this._screen().home || "").split(":");
+    if (!tabs.includes(tab)) { tab = tabs[0]; view = ""; }
+    if (tab === "calendar" && !view) view = VIEWS.some(([v]) => v === this._config.default_view) ? this._config.default_view : "month";
+    return [tab, view];
+  }
+
+  _atHome() {
+    const [tab, view] = this._home();
+    return this._tab === tab && (!view || this._view === view) && ymd(this._cursor) === this._today()
+      && !this._vmenu && !(tab === "chores" && this._choreMode === "rewards");
+  }
+
+  _goHome() {
+    const [tab, view] = this._home();
+    const moved = ymd(this._cursor) !== this._today() || tab !== this._tab;
+    this._tab = tab;
+    if (view) this._view = view;
+    this._cursor = new Date();
+    this._choreMode = "chores";
+    this._vmenu = false;
+    this._sel.clear();
+    this._selecting = false;
+    this._render();
+    if (moved) this._fetch();
+    this.shadowRoot.querySelectorAll(".scroll").forEach((el) => { el.scrollTop = 0; });
+  }
+
+  /** Nobody touched the screen for a while: close what's just being looked at and go back home. */
+  _idleCheck() {
+    const secs = Number(this._screen().idle || 0);
+    if (!secs || !this._data || this._dzDrawing || Date.now() - (this._lastAct || 0) < secs * 1000) return;
+    if (this._dlg) {
+      const f = this._form;
+      // forms being filled in stay open; things only being looked at close
+      const lookOnly = !f || ["pin", "sender", "recipient", "doodle", "day", "details"].includes(f.type)
+        || (f.type === "settings" && !f.edit && !f.src && !f.pinEdit);
+      if (!lookOnly) return;
+      this._closeDialog();
+    }
+    if (!this._atHome()) this._goHome();
   }
 
   async _fetch() {
@@ -560,6 +661,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       if (token !== this._fetchToken) return;
       this._data = data;
       this._error = "";
+      if (!this._homeDone) {
+        // start on the home screen (Settings → Menu & home screen)
+        this._homeDone = true;
+        const [tab, view] = this._home();
+        this._tab = tab;
+        if (view) this._view = view;
+      }
       this._checkNewDoodles();
       this._openDoodleFromLink();
     } catch (err) {
@@ -1085,12 +1193,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._fetch();
     }
     this._lastDay = today;
-    if (this._tab === "calendar" && this._view === "day") this._placeNowLine();
+    this._placeNowLine();
   }
 
   _renderRail() {
     const rail = this.shadowRoot.querySelector(".rail");
-    const tabs = this._config.tabs;
+    const tabs = this._tabs();
+    if (this._data && !tabs.includes(this._tab)) this._tab = tabs[0];
     rail.innerHTML = (tabs.length > 1 ? tabs : []).map((t) => `<button class="tab ${this._tab === t ? "on" : ""}" data-a="tab" data-tab="${t}" title="${TABS[t].label}"><ha-icon icon="${TABS[t].icon}"></ha-icon><span>${TABS[t].label}</span></button>`).join("")
       + `<span class="grow"></span><button class="tab" data-a="settings" title="Family & settings"><ha-icon icon="mdi:cog-outline"></ha-icon><span>Settings</span></button>`
       + (this._config.show_version ? `<span class="ver">v${VERSION}</span>` : "");
@@ -1110,7 +1219,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   _renderBody() {
     const body = this.shadowRoot.querySelector(".body");
-    const scroll = body.querySelector(".scroll")?.scrollTop;
+    const scrolls = [...body.querySelectorAll(".scroll")].map((el) => el.scrollTop);
     if (this._error) {
       body.innerHTML = `<div class="empty"><ha-icon icon="mdi:calendar-alert"></ha-icon><p>${esc(this._error)}</p></div>`;
       return;
@@ -1123,12 +1232,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._dzPending = true; // don't replace the canvas in the middle of a stroke
       return;
     }
-    const html = { calendar: () => this._calendarHtml(), chores: () => (this._choreMode === "rewards" ? this._rewardsHtml() : this._choresHtml()), lists: () => this._listsHtml(), meals: () => this._mealsHtml(), doodles: () => this._doodlesHtml() }[this._tab]();
+    const html = { overview: () => this._overviewHtml(), calendar: () => this._calendarHtml(), chores: () => (this._choreMode === "rewards" ? this._rewardsHtml() : this._choresHtml()), lists: () => this._listsHtml(), meals: () => this._mealsHtml(), doodles: () => this._doodlesHtml() }[this._tab]();
     body.innerHTML = html;
     if (this._tab === "doodles") this._mountDoodle();
+    if (this._tab === "overview") this._mountOverview();
+    else { clearTimeout(this._ovTimer); cancelAnimationFrame(this._ovRaf); }
     this._updateFab();
-    const sc = body.querySelector(".scroll");
-    if (sc && scroll != null) sc.scrollTop = scroll;
+    body.querySelectorAll(".scroll").forEach((el, i) => { if (scrolls[i] != null) el.scrollTop = scrolls[i]; });
     this._placeNowLine();
   }
 
@@ -1146,10 +1256,17 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     </div>`;
   }
 
+  /** The calendar view being shown: the Overview has its own (Settings → Overview). */
+  _cv() {
+    if (this._tab !== "overview") return this._view;
+    const v = this._screen().ov_view || "week";
+    return VIEWS.some(([k]) => k === v) ? v : "week";
+  }
+
   _calendarHtml() {
     const c = this._cursor;
     let title, inner;
-    switch (this._view) {
+    switch (this._cv()) {
       case "day":
         title = this._fmt(c, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
         inner = this._dayHtml();
@@ -1186,7 +1303,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         ${evs.map((ev) => `<div class="srow" style="--c:${esc(this._color(ev))}" data-a="event" data-i="${ev._i}"><i style="${esc(this._stripes(ev, 100, "180deg"))}"></i><span class="sn">${ev.emoji ? esc(ev.emoji) + " " : ""}${esc(ev.title)}<small>${esc(ev.all_day ? "All day" : this._time(parseWhen(ev.start)))}</small></span></div>`).join("") || `<div class="none">Nothing planned</div>`}</div>`;
     };
     let chores = "";
-    if (this._config.tabs.includes("chores") && this._data.chores.length) {
+    if (this._tabs().includes("chores") && this._data.chores.length) {
       const today = ymd(now);
       const done = this._data.completions[today] || {};
       const due = this._data.chores.filter((c) => choreDue(c, now));
@@ -1500,7 +1617,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /** Live item subscriptions for the visible lists (todo/item/subscribe). */
   _syncTodoSubs() {
-    if (!this._hass?.connection || !this._config?.tabs.includes("lists") || !this.isConnected) return;
+    if (!this._hass?.connection || !this._config || !this.isConnected) return;
+    const tabs = this._tabs();
+    if (!tabs.includes("lists") && !(tabs.includes("overview") && this._screenFull().ov_widgets.includes("lists"))) return;
     this._todoSubs ||= new Map();
     this._todoItems ||= {};
     const want = new Set(this._todoVisible().map((x) => x.entity));
@@ -1514,7 +1633,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       if (this._todoSubs.has(id)) continue;
       const sub = this._hass.connection.subscribeMessage((msg) => {
         this._todoItems[id] = msg.items || [];
-        if (this._tab === "lists") this._renderBody();
+        if (this._tab === "lists" || this._tab === "overview") this._renderBody();
       }, { type: "todo/item/subscribe", entity_id: id });
       sub.catch((err) => console.warn(`${CARD}: cannot read ${id}`, err));
       this._todoSubs.set(id, sub);
@@ -1526,8 +1645,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._todoSubs = new Map();
   }
 
-  _todoCall(service, data) {
-    return this._hass.callService("todo", service, data, { entity_id: this._listId }).catch((err) => this._toast(err?.message || String(err)));
+  _todoCall(service, data, entity = this._listId) {
+    return this._hass.callService("todo", service, data, { entity_id: entity }).catch((err) => this._toast(err?.message || String(err)));
   }
 
   _listsHtml() {
@@ -1573,6 +1692,142 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }).join("");
     }
     return this._toolbar(title, false) + html + "</div>";
+  }
+
+  /* ---------- Overview: calendar on the left (2/3), boxes on the right ---------- */
+
+  _overviewHtml() {
+    const s = this._screenFull();
+    const showCal = s.ov_view !== "none";
+    const make = { doodles: () => this._ovDoodles(), chores: () => this._ovChores(), meals: () => this._ovMeals(), lists: () => this._ovLists() };
+    const side = OV_WIDGETS.filter(([k]) => s.ov_widgets.includes(k)).map(([k]) => make[k]()).join("");
+    if (!showCal && !side) return `<div class="empty"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon><p>Nothing picked for the Overview yet.<br>Choose what it shows in Settings → Overview.</p></div>`;
+    return `<div class="ov ${showCal ? "" : "nocal"} ${side ? "" : "noside"}">
+      ${showCal ? `<div class="ov-cal">${this._calendarHtml()}</div>` : ""}
+      ${side ? `<div class="ov-side scroll">${side}</div>` : ""}</div>`;
+  }
+
+  _ovBox(cls, icon, title, tab, body, extra = "") {
+    return `<div class="ovw ${cls}"><div class="ovh"><button class="ovt" data-a="tab" data-tab="${tab}"><ha-icon icon="${icon}"></ha-icon><span>${esc(title)}</span></button><span class="grow"></span>${extra}</div>${body}</div>`;
+  }
+
+  _ovDoodleList() {
+    return (this._data.doodles || []).slice(0, this._screenFull().ov_doodles);
+  }
+
+  _ovDoodles() {
+    const list = this._ovDoodleList();
+    const draw = this._tabs().includes("doodles") ? `<button class="pill" data-a="tab" data-tab="doodles"><ha-icon icon="mdi:draw"></ha-icon><span>Draw</span></button>` : "";
+    if (!list.length) return this._ovBox("ovdz", "mdi:draw", "Doodles", "doodles", `<div class="none">No doodles yet. Draw one ✏️</div>`, draw);
+    const i = (this._ovIdx || 0) % list.length;
+    const x = list[i];
+    const m = this._member(x.by), to = this._member(x.to);
+    const who = `${m ? `${this._avatar(m, 20)}<span>${esc(m.name)}${to ? ` → ${esc(to.name)}` : ""}</span>` : `<span>Family</span>`}<small>· ${esc(this._fmt(new Date(x.created), { month: "short", day: "numeric" }))}</small>`;
+    const dots = list.length > 1 ? `<span class="ovdots">${list.map((_, k) => `<i class="${k === i ? "on" : ""}" data-a="ov-dz" data-v="${k}"></i>`).join("")}</span>` : "";
+    return this._ovBox("ovdz", "mdi:draw", "Doodles", "doodles",
+      `<button class="ov-stage" data-a="dz-play" data-id="${esc(x.id)}" style="background:${esc(x.bg)}"><canvas class="ov-canvas"></canvas></button>
+       <div class="ov-meta"><span class="ov-by">${who}</span>${dots}</div>`, draw);
+  }
+
+  /** Play the current doodle of the Overview, hold it, then flip to the next one. */
+  async _mountOverview() {
+    clearTimeout(this._ovTimer);
+    cancelAnimationFrame(this._ovRaf);
+    const canvas = this.shadowRoot.querySelector(".ov-canvas");
+    const list = this._ovDoodleList();
+    if (!canvas || !list.length) return;
+    const i = (this._ovIdx || 0) % list.length;
+    const id = list[i].id;
+    let doodle;
+    try { doodle = await this._loadDoodle(id); } catch { return; }
+    if (!canvas.isConnected) return;
+    const r = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(r.width * dpr));
+    canvas.height = Math.max(1, Math.round(r.height * dpr));
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const total = doodlePoints(doodle.strokes);
+    const HOLD = 7000;
+    const next = (wait) => {
+      if (list.length > 1) this._ovTimer = setTimeout(() => this._ovFlip((i + 1) % list.length), wait);
+    };
+    // a re-render (new data) shows the finished picture instead of drawing it again
+    const played = this._ovPlayed;
+    if (played?.id === id && played.done) {
+      renderDoodle(ctx, doodle, r.width, r.height);
+      return next(Math.max(1000, HOLD - (Date.now() - played.done)));
+    }
+    this._ovPlayed = { id, done: 0 };
+    const duration = Math.min(6000, Math.max(1500, total * 6));
+    const t0 = performance.now();
+    const frame = (t) => {
+      if (!canvas.isConnected) return;
+      const k = Math.min(1, (t - t0) / duration);
+      renderDoodle(ctx, doodle, r.width, r.height, Math.ceil(total * k));
+      if (k < 1) this._ovRaf = requestAnimationFrame(frame);
+      else { this._ovPlayed.done = Date.now(); next(HOLD); }
+    };
+    this._ovRaf = requestAnimationFrame(frame);
+  }
+
+  /** Show doodle number k of the Overview (only the doodle box is redrawn). */
+  _ovFlip(k) {
+    this._ovIdx = k;
+    this._ovPlayed = null;
+    const box = this.shadowRoot.querySelector(".ovdz");
+    if (!box || this._tab !== "overview") return;
+    box.outerHTML = this._ovDoodles();
+    this._mountOverview();
+  }
+
+  _ovChores() {
+    const now = new Date();
+    const day = this._today();
+    const done = this._data.completions?.[day] || {};
+    const due = (this._data.chores || []).filter((c) => choreDue(c, now));
+    const groups = [...this._members().map((m) => ({ id: m.id, m })), { id: "", m: null }];
+    const order = { morning: 0, afternoon: 1, evening: 2, "": 3 };
+    const rows = groups.map(({ id, m }) => {
+      const mine = due.filter((c) => (c.member || "") === id).sort((a, b) => order[a.time || ""] - order[b.time || ""]);
+      if (!mine.length) return "";
+      const n = mine.filter((c) => done[c.id] !== undefined).length;
+      const color = m?.color || "var(--fc-accent)";
+      const av = m ? this._avatar(m, 24) : `<span class="av" style="--c:var(--fc-accent);--s:24px"><ha-icon icon="mdi:account-group"></ha-icon></span>`;
+      return `<div class="ovc" style="--c:${esc(color)}">
+        <div class="ovch">${av}<b>${esc(m?.name || "Anyone")}</b><span class="prog"><span style="width:${(n / mine.length) * 100}%"></span></span><small>${n === mine.length ? "🎉" : `${n}/${mine.length}`}</small></div>
+        <div class="ovcl">${mine.map((c) => `<button class="ovchip ${done[c.id] !== undefined ? "done" : ""}" data-a="chore" data-id="${esc(c.id)}" data-day="${day}"><span>${esc(c.emoji || "✔️")}</span>${esc(c.title)}</button>`).join("")}</div></div>`;
+    }).join("");
+    return this._ovBox("ovch-box", "mdi:check-circle-outline", "Today's chores", "chores", rows || `<div class="none">No chores today 🎉</div>`);
+  }
+
+  _ovMeals() {
+    const day = this._today();
+    const meals = this._data.meals?.[day] || {};
+    const rows = this._config.meal_slots.map((sl) => {
+      const v = meals[sl.toLowerCase()] || "";
+      return `<button class="ovm ${v ? "" : "empty"}" data-a="meal" data-day="${day}" data-slot="${esc(sl)}"><small>${esc(sl)}</small><span>${v ? esc(v) : "+"}</span></button>`;
+    }).join("");
+    return this._ovBox("ovmeals", "mdi:silverware-fork-knife", "Today's meals", "meals", `<div class="ovml">${rows}</div>`);
+  }
+
+  _ovLists() {
+    this._syncTodoSubs();
+    const pick = this._screenFull().ov_lists;
+    const lists = this._todoVisible().filter((x) => !pick.length || pick.includes(x.entity));
+    if (!lists.length) return this._ovBox("ovlist", "mdi:format-list-checks", "Lists", "lists", `<div class="none">No to-do lists in Home Assistant yet.</div>`);
+    return lists.map((x) => {
+      const items = this._todoItems?.[x.entity];
+      const feat = Number(this._hass.states[x.entity]?.attributes.supported_features || 0);
+      const open = (items || []).filter((i) => i.status !== "completed");
+      const MAX = 8;
+      const rows = items === undefined ? `<div class="none">Loading…</div>`
+        : open.slice(0, MAX).map((i) => `<div class="item">${feat & 4 ? `<button class="cb" data-a="item-toggle" data-id="${esc(i.uid)}" data-list="${esc(x.entity)}"><ha-icon icon="mdi:checkbox-blank-circle-outline"></ha-icon></button>` : ""}<span class="it">${esc(i.summary)}</span></div>`).join("")
+          + (open.length > MAX ? `<button class="more" data-a="ov-list" data-id="${esc(x.entity)}">+${open.length - MAX} more</button>` : "")
+          || `<div class="none">All done 🎉</div>`;
+      const add = feat & 1 ? `<form class="addrow" data-form="item" data-list="${esc(x.entity)}"><input name="item" placeholder="Add…" autocomplete="off" enterkeyhint="done"><button class="pill primary" type="submit"><ha-icon icon="mdi:plus"></ha-icon></button></form>` : "";
+      return `<div class="ovw ovlist"><div class="ovh"><button class="ovt" data-a="ov-list" data-id="${esc(x.entity)}"><ha-icon icon="${esc(this._todoIcon(x))}"></ha-icon><span>${esc(this._todoName(x))}</span></button><span class="cnt">${open.length}</span></div>${rows}${add}</div>`;
+    }).join("");
   }
 
   /* ---------- Draw a Doodle ---------- */
@@ -1843,7 +2098,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const d = el.dataset;
     e.stopPropagation();
     switch (a) {
-      case "tab": this._tab = d.tab; this._sel.clear(); this._selecting = false; this._render(); break;
+      case "tab":
+        this._tab = d.tab; this._sel.clear(); this._selecting = false; this._render();
+        if (d.tab === "overview") this._fetch(); // its range includes today
+        break;
+      case "ov-list": this._listId = d.id; this._tab = "lists"; this._render(); break;
+      case "ov-dz": this._ovFlip(Number(d.v)); break;
       case "view": this._view = d.view; this._tab = "calendar"; this._vmenu = false; this._render(); break;
       case "vmenu": this._vmenu = !this._vmenu; this._renderHeader(); break;
       case "goto-chores": this._tab = "chores"; this._choreMode = "chores"; this._cursor = new Date(); this._render(); this._fetch(); break;
@@ -1869,7 +2129,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         if (this._selecting) {
           this._sel.has(d.day) ? this._sel.delete(d.day) : this._sel.add(d.day);
           this._renderBody();
-        } else if (this._view === "month" || this._view === "schedule") this._openDay(d.day);
+        } else if (this._cv() === "month" || this._cv() === "schedule") this._openDay(d.day);
         else this._openEvent({ days: [d.day] });
         break;
       }
@@ -1892,16 +2152,17 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         else if (this._tab === "chores") this._guard("chores").then((ok) => ok && this._openChore());
         else this._openEvent({ days: this._sel.size ? [...this._sel].sort() : [ymd(this._cursor)] });
         break;
-      case "chore": this._toggleChore(d.id, e); break;
+      case "chore": this._toggleChore(d.id, e, d.day); break;
       case "edit-chore": this._guard("chores").then((ok) => ok && this._openChore(this._data.chores.find((c) => c.id === d.id))); break;
       case "list": this._listId = d.id; this._renderBody(); break;
       case "edit-list": this._openListDialog(this._todoAll().find((x) => x.entity === d.id)); break;
       case "item-toggle": {
-        const it = (this._todoItems?.[this._listId] || []).find((i) => i.uid === d.id);
+        const list = d.list || this._listId;
+        const it = (this._todoItems?.[list] || []).find((i) => i.uid === d.id);
         if (!it) break;
         it.status = it.status === "completed" ? "needs_action" : "completed";
         this._renderBody();
-        this._todoCall("update_item", { item: it.uid, status: it.status });
+        this._todoCall("update_item", { item: it.uid, status: it.status }, list);
         break;
       }
       case "item-del": this._todoCall("remove_item", { item: [d.id] }); break;
@@ -1931,9 +2192,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   _move(dir) {
     const c = this._cursor;
-    if (this._tab === "calendar" && this._view === "month") this._cursor = new Date(c.getFullYear(), c.getMonth() + dir, 1);
-    else if ((this._tab === "calendar" && this._view === "day") || this._tab === "chores") this._cursor = addDays(c, dir);
-    else if (this._tab === "calendar" && this._view === "schedule") this._cursor = addDays(c, dir * (Number(this._config.schedule_days) || 14));
+    const cal = this._tab === "calendar" || this._tab === "overview";
+    const v = this._cv();
+    if (cal && v === "month") this._cursor = new Date(c.getFullYear(), c.getMonth() + dir, 1);
+    else if ((cal && v === "day") || this._tab === "chores") this._cursor = addDays(c, dir);
+    else if (cal && v === "schedule") this._cursor = addDays(c, dir * (Number(this._config.schedule_days) || 14));
     else this._cursor = addDays(c, dir * 7);
     this._render();
     this._fetch();
@@ -1980,8 +2243,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._openEvent({ days: daysBetween(d.from, d.to) });
   }
 
-  async _toggleChore(id, e) {
-    const day = ymd(this._cursor);
+  async _toggleChore(id, e, dayKey = "") {
+    const day = dayKey || ymd(this._cursor);
     const comp = (this._data.completions[day] ||= {});
     const nowDone = comp[id] === undefined;
     if (!nowDone && !(await this._guard("chore_undo"))) return;
@@ -2128,6 +2391,25 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._saveDoodleNotify();
       return;
     }
+    if (name?.startsWith("sc_")) {
+      // Settings → Home screen / Overview
+      const root = this._dlgRoot();
+      const val = (n, fallback) => root.querySelector(`[name="${n}"]`)?.value ?? fallback;
+      const cur = this._screenFull();
+      this._saveScreen({
+        ...cur,
+        home: val("sc_home", cur.home),
+        idle: Number(val("sc_idle", cur.idle)),
+        ov_view: val("sc_ov_view", cur.ov_view),
+        ov_doodles: Number(val("sc_ov_doodles", cur.ov_doodles)),
+        ov_widgets: OV_WIDGETS.map(([k]) => k).filter((k) => root.querySelector(`[name="sc_w_${k}"]`)?.checked),
+        ov_lists: root.querySelector('input[name^="sc_l_"]')
+          ? [...root.querySelectorAll('input[name^="sc_l_"]')].filter((el) => el.checked).map((el) => el.name.slice(5))
+          : cur.ov_lists,
+      });
+      this._ovPlayed = null;
+      return;
+    }
     if (name?.startsWith("lock_") && !this._form.pinEdit) {
       // which features the PIN protects (Settings is always protected)
       const root = this._dlgRoot();
@@ -2253,6 +2535,21 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         await this._call("member/delete", { id: d.id }).catch(() => {});
         setTimeout(() => this._renderForm(), 400);
         return;
+      }
+      case "menu-move": {
+        const cur = this._screenFull();
+        const i = cur.tabs.indexOf(d.id), j = i + Number(d.dir);
+        if (i < 0 || j < 0 || j >= cur.tabs.length) return;
+        [cur.tabs[i], cur.tabs[j]] = [cur.tabs[j], cur.tabs[i]];
+        return this._saveScreen(cur);
+      }
+      case "menu-hide": {
+        const cur = this._screenFull();
+        const hidden = new Set(cur.hidden);
+        hidden.has(d.id) ? hidden.delete(d.id) : hidden.add(d.id);
+        if (cur.tabs.every((t) => hidden.has(t))) return this._toast("Keep at least one page in the menu");
+        cur.hidden = [...hidden];
+        return this._saveScreen(cur);
       }
       case "move-member": {
         const ids = this._members().map((m) => m.id);
@@ -2893,6 +3190,51 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._call("settings/save", { settings: { doodle_notify: { targets, url } } }).then(() => setTimeout(() => this._renderForm(), 400)).catch(() => {});
   }
 
+  /** Settings → Menu, Home screen, Overview (shared by every screen). */
+  _screenSection() {
+    const s = this._screenFull();
+    const [homeTab, homeView] = this._home();
+    const home = homeTab === "calendar" ? `calendar:${homeView}` : homeTab;
+    const visible = this._tabs();
+    const menu = s.tabs.map((t, i) => {
+      const off = s.hidden.includes(t);
+      return `<div class="mrow"><span class="av" style="--c:var(--fc-accent);--s:32px"><ha-icon icon="${TABS[t].icon}"></ha-icon></span>
+        <span class="mn ${off ? "dim" : ""}">${esc(TABS[t].label)}<small>${off ? "Hidden" : "In the menu"}</small></span>
+        <button class="ib mini" data-a="menu-move" data-id="${t}" data-dir="-1" ${i === 0 ? "disabled" : ""} title="Up"><ha-icon icon="mdi:chevron-up"></ha-icon></button>
+        <button class="ib mini" data-a="menu-move" data-id="${t}" data-dir="1" ${i === s.tabs.length - 1 ? "disabled" : ""} title="Down"><ha-icon icon="mdi:chevron-down"></ha-icon></button>
+        <button class="ib mini" data-a="menu-hide" data-id="${t}" title="${off ? "Show" : "Hide"}"><ha-icon icon="${off ? "mdi:eye-off-outline" : "mdi:eye-outline"}"></ha-icon></button></div>`;
+    }).join("");
+    const homeOpts = visible.flatMap((t) => (t === "calendar" ? VIEWS.map(([v, l]) => [`calendar:${v}`, `Calendar · ${l}`]) : [[t, TABS[t].label]]));
+    const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("");
+    const lists = this._todoVisible();
+    return `<div class="sec">Menu</div>${menu}
+      <div class="hint">Order of the pages in the side menu. Hidden pages are left out on every screen.</div>
+      <div class="sec">Home screen</div>
+      <div class="form">
+        <div class="row"><span class="lbl">Start on</span><select name="sc_home">${opt(homeOpts, home)}</select></div>
+        <div class="row"><span class="lbl">Go back</span><select name="sc_idle">${opt(IDLE_CHOICES.map(([v, l]) => [v, v ? `after ${l} without a touch` : l]), s.idle)}</select></div>
+      </div>
+      <div class="hint">The card opens on this page and returns to it (today, open pop-ups closed) when nobody touched the screen for that long. Forms being filled in are never closed.</div>
+      <div class="sec">Overview</div>
+      <div class="form">
+        <div class="row"><span class="lbl">Calendar</span><select name="sc_ov_view">${opt([...VIEWS, ["none", "No calendar"]], s.ov_view)}</select></div>
+      </div>
+      <div class="hint">Shows on the left, two thirds of the width. On the right, stacked:</div>
+      <div class="locks">${OV_WIDGETS.map(([k, l]) => `<label class="lockrow"><input type="checkbox" name="sc_w_${k}" ${s.ov_widgets.includes(k) ? "checked" : ""}><span>${esc(l)}</span></label>`).join("")}</div>
+      ${s.ov_widgets.includes("doodles") ? `<div class="form"><div class="row"><span class="lbl">Doodles</span><select name="sc_ov_doodles">${opt([1, 3, 5, 10].map((n) => [n, n === 1 ? "Only the newest" : `Newest ${n}, flipping through`]), s.ov_doodles)}</select></div></div>` : ""}
+      ${s.ov_widgets.includes("lists") && lists.length ? `<div class="hint">Lists on the Overview (none ticked = all):</div>
+        <div class="locks">${lists.map((x) => `<label class="lockrow"><input type="checkbox" name="sc_l_${esc(x.entity)}" ${s.ov_lists.includes(x.entity) ? "checked" : ""}><span>${esc(this._todoName(x))}</span></label>`).join("")}</div>` : ""}
+      ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in the menu above.</div>`}`;
+  }
+
+  /** Save the screen settings (shown right away, stored for every screen). */
+  _saveScreen(screen) {
+    this._data.settings = { ...this._data.settings, screen };
+    this._render();
+    this._renderForm();
+    this._call("settings/save", { settings: { screen } }).catch(() => {});
+  }
+
   _lockSection() {
     const st = this._lockSettings();
     const f = this._form;
@@ -2980,6 +3322,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           <button class="ib mini" data-a="edit-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:pencil"></ha-icon></button>
           <button class="ib mini" data-a="delete-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:delete-outline"></ha-icon></button></div>`).join("") || `<div class="none">No one yet. Add each family member to give them a color.</div>`}
         <button class="pill wide" data-a="new-member"><ha-icon icon="mdi:account-plus"></ha-icon>Add family member</button>
+        ${this._screenSection()}
         <div class="sec">Doodle notifications</div>
         ${this._doodleNotifySection()}
         <div class="sec">Parent lock</div>
@@ -3123,9 +3466,10 @@ FamilyCalendarCard.prototype._onCardSubmit = async function (e) {
   e.preventDefault();
   const input = form.querySelector("input");
   const text = input.value.trim();
-  if (!text || !this._listId) return;
+  const list = form.dataset.list || this._listId;
+  if (!text || !list) return;
   input.value = "";
-  this._todoCall("add_item", { item: text }).then(() => this.shadowRoot.querySelector(".addrow input")?.focus());
+  this._todoCall("add_item", { item: text }, list).then(() => this.shadowRoot.querySelector(`.addrow[data-list="${list}"] input, .addrow:not([data-list]) input`)?.focus());
 };
 const _origRender = FamilyCalendarCard.prototype._render;
 FamilyCalendarCard.prototype._render = function () {
@@ -3519,6 +3863,53 @@ ha-card.is-panel { border-radius:0; }
 .chip.bar.goes { border-top-right-radius:0; border-bottom-right-radius:0; }
 .now { box-shadow:0 0 8px var(--error-color, #e53935); }
 .wall .gut, .dheads .gut { border:none; }
+
+/* Overview: calendar 2/3 on the left, boxes stacked on the right */
+.ov { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:14px; }
+.ov.nocal, .ov.noside { grid-template-columns:minmax(0,1fr); }
+.ov.nocal .ov-side { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); align-content:start; }
+.ov-cal { display:flex; flex-direction:column; min-height:0; min-width:0; }
+.ov-side { display:flex; flex-direction:column; gap:12px; min-height:0; padding-bottom:4px; }
+.ovw { flex:none; background:var(--fc-tint); border:1px solid var(--fc-line); border-radius:18px; padding:10px 12px 12px; }
+.ovh { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.ovt { display:flex; align-items:center; gap:8px; border:none; background:none; color:var(--fc-text); font:inherit; font-size:15px; font-weight:600; padding:0; cursor:pointer; min-width:0; }
+.ovt ha-icon { --mdc-icon-size:20px; color:var(--fc-accent); }
+.ovt span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ovh .pill { padding:4px 10px; font-size:13px; }
+.ov-stage { display:block; width:100%; aspect-ratio:4/3; max-height:42vh; border:none; border-radius:14px; padding:0; cursor:pointer; overflow:hidden; box-shadow:inset 0 0 0 1px var(--fc-line); }
+.ov-canvas { width:100%; height:100%; display:block; }
+.ov-meta { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:13px; }
+.ov-by { flex:1; min-width:0; display:flex; align-items:center; gap:6px; white-space:nowrap; overflow:hidden; }
+.ov-by small { color:var(--fc-muted); }
+.ovdots { display:flex; gap:5px; }
+.ovdots i { width:8px; height:8px; border-radius:50%; background:var(--fc-line); cursor:pointer; transition:background .3s, transform .3s; }
+.ovdots i.on { background:var(--fc-accent); transform:scale(1.25); }
+.ovc + .ovc { margin-top:10px; }
+.ovch { display:flex; align-items:center; gap:8px; font-size:14px; }
+.ovch b { white-space:nowrap; }
+.ovch .prog { flex:1; margin:0; }
+.ovch small { color:var(--fc-muted); min-width:2.2em; text-align:right; }
+.ovcl { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.ovchip { display:flex; align-items:center; gap:5px; border:none; border-radius:999px; padding:5px 11px 5px 8px; font:inherit; font-size:13px; cursor:pointer; color:var(--fc-text);
+  background:color-mix(in srgb, var(--c) 16%, transparent); transition:background .2s, opacity .2s; }
+.ovchip.done { background:color-mix(in srgb, var(--c) 45%, transparent); opacity:.65; text-decoration:line-through; }
+.ovml { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:6px; }
+.ovm { display:flex; flex-direction:column; align-items:flex-start; gap:2px; border:none; border-radius:12px; padding:8px 10px; background:var(--fc-soft); color:var(--fc-text); font:inherit; font-size:14px; text-align:left; cursor:pointer; min-width:0; }
+.ovm small { color:var(--fc-muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+.ovm span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ovm.empty { background:transparent; box-shadow:inset 0 0 0 1px var(--fc-line); }
+.ovm.empty span { color:var(--fc-muted); }
+.ovlist .item { padding:4px 2px; }
+.ovlist .item .it { font-size:15px; }
+.ovlist .cb ha-icon { --mdc-icon-size:22px; }
+.ovlist .addrow { margin:8px 0 0; }
+.ovlist .addrow input { padding:7px 10px; }
+.ovlist .more { border:none; background:none; color:var(--fc-accent); cursor:pointer; font:inherit; font-size:13px; padding:6px 2px 0; }
+@container (max-width: 900px) {
+  .ov { grid-template-columns:minmax(0,1fr); overflow:auto; }
+  .ov-cal { min-height:520px; }
+  .ov-side { overflow:visible; }
+}
 
 /* narrow cards: tabs at the bottom, compact views */
 @container (max-width: 640px) {

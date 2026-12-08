@@ -37,8 +37,14 @@ It is one custom integration that also serves its own dashboard card (`custom:fa
 - **Send** (the round button in the corner) asks who is sending it, with big picture tiles, and saves the doodle. Every other screen with the card shows it as a pop-up that **plays the drawing back** stroke by stroke (turn this off with `doodle_popup: false`).
 - **Recent doodles** are listed under the board: tap one to play it again or delete it.
 - **Saved in your media folder:** every doodle is a PNG in **Media → My media → doodles** (`/media/doodles`, viewable in Home Assistant's media browser) plus a small `.json` with the strokes for playback. Nothing is deleted automatically: delete a doodle in the card, or delete its picture in the media browser.
-- **Phone notifications:** give each family member their phones (edit a person → *Phones*, from your Home Assistant Companion apps). When sending, pick who it's from and who it's for: **everyone** (all phones except the sender's) or **one person** (only their phones). The notification has sound and the doodle's picture; tapping it opens the dashboard and plays the drawing stroke by stroke.
+- **Phone notifications:** give each family member their phones (edit a person → *Phones*, from your Home Assistant Companion apps). When sending, pick who it's from and who it's for: **everyone** (all phones except the sender's) or **one person** with a linked phone (only their phones). When a family member is signed in to Home Assistant (their *Person* in the member settings), the doodle is sent from them without asking. The notification has sound and the doodle's picture; tapping it opens the dashboard and plays the drawing stroke by stroke.
 - Each sent doodle also fires a `family_calendar_doodle` event in Home Assistant (with `id`, `by` and `file`) for your own automations.
+
+**Overview and home screen**
+- The **Overview** page puts the calendar on the left (two thirds of the width, in its own view: Day, Week, Month or Schedule) and stacks boxes on the right: **Doodles** (the newest ones, each drawn stroke by stroke and then flipped to the next), **today's chores** (tap to check off), **today's meals** and your **to-do lists** (check off and add items). Pick what it shows in **Settings → Overview**.
+- **Settings → Menu:** sort the pages of the side menu with the arrows and hide the ones you don't use.
+- **Settings → Home screen:** the page the card starts on, and whether it goes back there (to today, closing pop-ups that are only being looked at) after 30 seconds to 30 minutes without a touch. Forms being filled in are never closed.
+- These settings are stored in the integration, so every screen with the card uses them.
 
 **Parent lock**
 - **Settings → Parent lock:** set a 4–8 digit PIN and tick what it protects: creating/editing/deleting chores, un-checking done chores, creating/editing/deleting rewards, redeeming rewards, events, the meal plan, deleting doodles. **Settings is always protected** once a PIN is set.
@@ -83,8 +89,8 @@ To add Google calendars: **Settings → Devices & services → Add integration �
 | `effects` | `false` | theme animation |
 | `layout` | `auto` | `auto` (full screen in a Panel view), `panel`, `card` |
 | `height` | – | e.g. `100dvh` in kiosk mode; empty = automatic |
-| `hide_tabs` | – | tabs to hide: `calendar`, `chores`, `lists`, `meals`, `doodles` |
-| `tabs` | – | only the order of the tabs; new tabs always appear unless hidden |
+| `hide_tabs` | – | tabs to hide: `overview`, `calendar`, `chores`, `lists`, `meals`, `doodles` (Settings → Menu wins once used) |
+| `tabs` | – | only the order of the tabs; new tabs always appear unless hidden (Settings → Menu wins once used) |
 | `doodle_popup` / `doodle_popup_seconds` | `true` / `30` | pop up doodles sent from another screen |
 | `first_day` | `sunday` | or `monday` |
 | `time_format` | `auto` | `12`, `24` |

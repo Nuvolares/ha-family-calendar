@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.0 – 2026-12-08
+
+- **Overview page:** the calendar on the left (two thirds, in its own view) and, stacked on the right, the newest doodles (drawn stroke by stroke, then flipping to the next), today's chores, today's meals and to-do lists. Choose what it shows in Settings → Overview.
+- **Sort the menu:** Settings → Menu moves pages up and down and hides them.
+- **Home screen:** Settings → Home screen sets the page the card starts on and can go back to it (today, look-only pop-ups closed) after a chosen time without a touch. Forms being filled in stay open.
+- These screen settings are stored in the integration and shared by every screen.
+
 ## 0.15.0 – 2026-12-08
 
 - **Doodles know who is signed in:** if the Home Assistant user belongs to a family member (the *Person* in that member's settings), the card skips "Who's sending this?" and sends the doodle from them. Other users, such as a wall-tablet account, still pick the sender.
