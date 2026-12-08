@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.10.3";
+const VERSION = "0.11.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1093,7 +1093,18 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     rail.innerHTML = (tabs.length > 1 ? tabs : []).map((t) => `<button class="tab ${this._tab === t ? "on" : ""}" data-a="tab" data-tab="${t}" title="${TABS[t].label}"><ha-icon icon="${TABS[t].icon}"></ha-icon><span>${TABS[t].label}</span></button>`).join("")
       + `<span class="grow"></span><button class="tab" data-a="settings" title="Family & settings"><ha-icon icon="mdi:cog-outline"></ha-icon><span>Settings</span></button>`
       + (this._config.show_version ? `<span class="ver">v${VERSION}</span>` : "");
-    this.shadowRoot.querySelector(".fab").hidden = !["calendar", "chores"].includes(this._tab) || !!this._error;
+    this._updateFab();
+  }
+
+  /** The round button: "+" for calendar/chores, "Send" on the Doodles tab (dimmed until something is drawn). */
+  _updateFab() {
+    const fab = this.shadowRoot.querySelector(".fab");
+    if (!fab) return;
+    const doodle = this._tab === "doodles";
+    fab.hidden = !["calendar", "chores", "doodles"].includes(this._tab) || !!this._error;
+    fab.querySelector("ha-icon")?.setAttribute("icon", doodle ? "mdi:send" : "mdi:plus");
+    fab.title = doodle ? "Send doodle" : "Add";
+    fab.classList.toggle("off", doodle && !this._dzState().strokes.length);
   }
 
   _renderBody() {
@@ -1114,6 +1125,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const html = { calendar: () => this._calendarHtml(), chores: () => (this._choreMode === "rewards" ? this._rewardsHtml() : this._choresHtml()), lists: () => this._listsHtml(), meals: () => this._mealsHtml(), doodles: () => this._doodlesHtml() }[this._tab]();
     body.innerHTML = html;
     if (this._tab === "doodles") this._mountDoodle();
+    this._updateFab();
     const sc = body.querySelector(".scroll");
     if (sc && scroll != null) sc.scrollTop = scroll;
     this._placeNowLine();
@@ -1579,7 +1591,6 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       <div class="dz-group"><span class="lbl">Paper</span>${DOODLE_PAPERS.map((c) => `<button class="sw paper ${z.bg === c ? "on" : ""}" style="--c:${c}" data-a="dz-paper" data-v="${c}"></button>`).join("")}</div>
       <div class="dz-group"><button class="ib" data-a="dz-undo" title="Undo" ${z.strokes.length ? "" : "disabled"}><ha-icon icon="mdi:undo"></ha-icon></button><button class="ib" data-a="dz-redo" title="Redo" ${z.redo.length ? "" : "disabled"}><ha-icon icon="mdi:redo"></ha-icon></button><button class="pill" data-a="dz-reset" ${z.strokes.length ? "" : "disabled"}><ha-icon icon="mdi:delete-sweep-outline"></ha-icon><span>Reset</span></button></div>
     </div>`;
-    const from = members.length ? `<div class="dz-from"><span class="lbl">From</span>${members.map((m) => `<button class="mchip ${z.by === m.id ? "on" : ""}" style="--c:${esc(m.color)}" data-a="dz-by" data-id="${esc(m.id)}">${this._avatar(m, 24)}<span>${esc(m.name)}</span></button>`).join("")}</div>` : "";
     const gallery = list.length
       ? `<div class="dz-gallery"><div class="slabel">Recent doodles</div><div class="dz-thumbs">${list.map((x) => {
           const m = this._member(x.by);
@@ -1588,7 +1599,6 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       : "";
     return `<div class="dz">${tools}
       <div class="dz-stage" data-panel-noswipe style="background:${esc(z.bg)}"><canvas class="dz-canvas"></canvas>${z.strokes.length ? "" : `<div class="dz-hint">Draw a Doodle ✏️</div>`}</div>
-      <div class="dz-foot">${from}<span class="grow"></span><button class="pill primary big" data-a="dz-send" ${z.strokes.length ? "" : "disabled"}><ha-icon icon="mdi:send"></ha-icon>Send</button></div>
       ${gallery}</div>`;
   }
 
@@ -1678,9 +1688,24 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     }
   }
 
-  async _sendDoodle() {
+  /** "Who's sending this?": large picture tiles with the name below. */
+  _askSender() {
+    const z = this._dzState();
+    if (!z.strokes.length) return this._toast("Draw something first ✏️");
+    const members = this._members();
+    if (!members.length) return this._sendDoodle("");
+    this._form = { type: "sender" };
+    const tile = (id, avatar, name, color) => `<button class="sender" style="--c:${esc(color)}" data-a="dz-send-as" data-id="${esc(id)}">${avatar}<span>${esc(name)}</span></button>`;
+    this._showDialog(this._head("Who's sending this? 💌") + `<div class="db"><div class="senders">
+      ${members.map((m) => tile(m.id, this._avatar(m, 72), m.name, m.color)).join("")}
+      ${tile("", `<span class="av" style="--c:var(--fc-accent);--s:72px"><ha-icon icon="mdi:home-heart"></ha-icon></span>`, "Family", "var(--fc-accent)")}
+    </div></div>`, true);
+  }
+
+  async _sendDoodle(by = "") {
     const z = this._dzState();
     if (!z.strokes.length) return;
+    z.by = by;
     const box = this._dzBox || { w: 4, h: 3 };
     try {
       const res = await this._call("doodle/save", { doodle: { strokes: z.strokes, aspect: box.w / box.h, bg: z.bg, by: z.by } });
@@ -1809,6 +1834,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }
       case "event": this._openDetails(this._events[Number(d.i)]); break;
       case "fab":
+        if (this._tab === "doodles") { this._askSender(); break; }
         if (this._tab === "chores" && this._choreMode === "rewards") this._guard("rewards").then((ok) => ok && this._openReward());
         else if (this._tab === "chores") this._guard("chores").then((ok) => ok && this._openChore());
         else this._openEvent({ days: this._sel.size ? [...this._sel].sort() : [ymd(this._cursor)] });
@@ -1836,7 +1862,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "dz-undo": { const z = this._dzState(); if (z.strokes.length) { z.redo.push(z.strokes.pop()); this._renderBody(); } break; }
       case "dz-redo": { const z = this._dzState(); if (z.redo.length) { z.strokes.push(z.redo.pop()); this._renderBody(); } break; }
       case "dz-reset": { const z = this._dzState(); if (z.strokes.length && confirm("Clear the drawing?")) { z.strokes = []; z.redo = []; this._renderBody(); } break; }
-      case "dz-send": this._sendDoodle(); break;
+      case "dz-send": this._askSender(); break;
       case "dz-play": this._openDoodle(d.id); break;
       case "settings": this._guard("settings").then((ok) => ok && this._openSettings()); break;
       case "more": this._moreInfo(d.entity); break;
@@ -2211,6 +2237,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         return;
       }
       case "submit": return this._submit(el);
+      case "dz-send-as": this._closeDialog(); return this._sendDoodle(d.id);
       case "pin-key": return this._pinKey(d.v);
       case "pin-new": this._readForm(); f.pinEdit = { mode: this._lockSettings().pin_set ? "change" : "new", locked: [...(this._lockSettings().locked?.length ? this._lockSettings().locked : LOCK_DEFAULT)] }; this._renderForm(); return;
       case "pin-cancel": f.pinEdit = null; this._renderForm(); return;
@@ -3287,6 +3314,8 @@ ha-card.is-panel { border-radius:0; }
 .pill.big { padding:12px 22px; font-size:16px; }
 .pill[disabled], .ib[disabled] { opacity:.35; pointer-events:none; }
 .dz-gallery .slabel { font-weight:700; margin-bottom:6px; }
+.dz-gallery { padding-right:88px; } /* keep the recent doodles clear of the round Send button */
+.fab.off { opacity:.45; }
 .dz-thumbs { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
 .dz-thumb { flex:none; width:120px; border:none; border-radius:12px; padding:0; overflow:hidden; cursor:pointer; position:relative; box-shadow:0 2px 8px rgba(0,0,0,.25); }
 .dz-thumb canvas { display:block; width:120px; height:84px; }
@@ -3463,6 +3492,11 @@ const DIALOG_STYLE = `
 .mn.dim { opacity:.5; }
 .err { color:var(--error-color, #db4437); font-size:14px; margin:6px 0; }
 .dz-play { display:block; width:100%; border-radius:14px; }
+.senders { display:grid; grid-template-columns:repeat(auto-fill, minmax(110px, 1fr)); gap:12px; padding:6px 0 12px; }
+.sender { display:flex; flex-direction:column; align-items:center; gap:8px; padding:14px 6px; border-radius:18px; border:2px solid transparent;
+  background:color-mix(in srgb, var(--c) 12%, transparent); color:var(--fc-text); font:inherit; font-size:16px; font-weight:600; cursor:pointer; }
+.sender:hover, .sender:active { border-color:var(--c); background:color-mix(in srgb, var(--c) 24%, transparent); }
+.sender .av { box-shadow:none; }
 .warnhint { color:var(--warning-color, #f7a23b); }
 .pinpad { display:flex; flex-direction:column; align-items:center; gap:14px; padding-bottom:22px; }
 .center { text-align:center; }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0 – 2026-12-07
+
+- Doodles: **Send** is now the round button in the corner (where "+" is for events; dimmed until something is drawn). Tapping it asks **"Who's sending this?"** with large picture tiles (or Family). The "From" row under the board is gone, so the board is bigger.
+- The recent-doodles row stops before the round button, so they never overlap.
+
 ## 0.10.3 – 2026-12-07
 
 - Doodles + Panel app: only the drawing board blocks swipes again, so you can swipe away from the Doodles page anywhere else (tools, gallery, around the board). The whole-card block from 0.10.2 is removed.
