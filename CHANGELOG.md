@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1 – 2026-12-08
+
+- Fix: tapping a list reminder while the Home Assistant app was closed opened the app's start dashboard instead of the list (the app ignores the notification's link on a cold start). Now the integration remembers the reminder for 10 minutes, and when that person opens the app (on any dashboard) or brings it back to the front, it goes straight to the list, once.
+
 ## 0.23.0 – 2026-12-08
 
 - **New Settings layout:** Settings opens on a short list of tiles (Family, Menu & home screen, Overview, Doorbell, Calendars, Lists, Doodle notifications, Parent lock), each with a one-line summary of how it's set. Tap one to see only that part; the arrow at the top goes back.

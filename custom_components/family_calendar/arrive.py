@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+PENDING_SECONDS = 10 * 60  # how long a sent reminder waits to be opened
+
 
 class ArrivalReminders:
     """Sends a list to a family member's phones when they arrive at one of its zones."""
@@ -25,6 +27,8 @@ class ArrivalReminders:
         self.data = data
         self._unsub = None
         self._sent: dict[tuple[str, str, str], float] = {}
+        # member id -> (dashboard link of the list, until): opened by the app even when it ignores the tap's link
+        self.pending: dict[str, tuple[str, float]] = {}
 
     @callback
     def async_start(self) -> None:
@@ -96,4 +100,18 @@ class ArrivalReminders:
                 _LOGGER.info("List reminder: %s sent to notify.%s (%s at %s)", entity, phone, member["name"], place)
             except Exception as err:  # noqa: BLE001 - keep going with the other phones
                 _LOGGER.warning("List reminder: notify.%s failed: %s", phone, err)
+        if sent:
+            self.pending[member["id"]] = (data["data"]["url"], time.time() + PENDING_SECONDS)
         return sent
+
+    @callback
+    def take_pending(self, user_id: str) -> str:
+        """The list link waiting for this Home Assistant user (once), or ""."""
+        now = time.time()
+        for member in self.data.members:
+            state = self.hass.states.get(member.get("person") or "")
+            if not state or state.attributes.get("user_id") != user_id:
+                continue
+            url, until = self.pending.pop(member["id"], ("", 0))
+            return url if until > now else ""
+        return ""

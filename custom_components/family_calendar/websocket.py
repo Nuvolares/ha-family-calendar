@@ -52,6 +52,16 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_fetch)
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_action)
+    websocket_api.async_register_command(hass, ws_pending_open)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "family_calendar/pending_open"})
+@callback
+def ws_pending_open(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """A list reminder this user hasn't opened yet: the app opens it even if it ignored the notification's link."""
+    data = hass.data.get(DOMAIN)
+    url = data.reminders.take_pending(connection.user.id) if data and data.reminders and connection.user else ""
+    connection.send_result(msg["id"], {"url": url})
 
 
 def _data(hass: HomeAssistant, connection, msg) -> FamilyData | None:

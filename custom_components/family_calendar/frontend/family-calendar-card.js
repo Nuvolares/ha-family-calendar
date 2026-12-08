@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.23.0";
+const VERSION = "0.23.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -572,12 +572,19 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     for (const t of ACTIVITY) window.addEventListener(t, this._act, { capture: true, passive: true });
     clearInterval(this._idleTimer);
     this._idleTimer = setInterval(() => this._idleCheck(), 5000);
+    // the app moved to this dashboard with …?list= (a list reminder): open that list
+    this._loc ||= () => setTimeout(() => {
+      this._listLinkDone = false;
+      if (this._data && this._openListFromLink()) { this._closeDialog?.(); this._render(); }
+    }, 60);
+    window.addEventListener("location-changed", this._loc);
   }
 
   disconnectedCallback() {
     this._dropTodoSubs();
     clearInterval(this._clock);
     clearInterval(this._idleTimer);
+    if (this._loc) window.removeEventListener("location-changed", this._loc);
     clearTimeout(this._ovTimer);
     cancelAnimationFrame(this._ovRaf);
     for (const t of ACTIVITY) window.removeEventListener(t, this._act, { capture: true });
@@ -2358,11 +2365,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   /** A phone notification opens the dashboard with ?doodle=<id>: play it, then tidy the address. */
   /** A list reminder was tapped (…?list=todo.x): open that list. */
   _openListFromLink() {
-    if (this._listLinkDone) return;
+    if (this._listLinkDone) return false;
     this._listLinkDone = true;
     let id = "";
     try { id = new URLSearchParams(window.location.search).get("list") || ""; } catch { /* ignore */ }
-    if (!/^todo\.[a-z0-9_]+$/.test(id)) return;
+    if (!/^todo\.[a-z0-9_]+$/.test(id)) return false;
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete("list");
@@ -2371,6 +2378,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._tab = "lists";
     this._listId = id;
     this._linkHold = Date.now(); // don't jump back to the home screen while shopping
+    return true;
   }
 
   _openDoodleFromLink() {
@@ -4717,6 +4725,34 @@ if (globalThis.customElements && !customElements.get(CARD)) {
     documentationURL: "https://github.com/Nuvolares/ha-family-calendar",
   });
   console.info(`%c FAMILY-CALENDAR-CARD %c ${VERSION} `, "background:#d23a3a;color:#fff", "background:#ddd;color:#000");
+  watchListReminders();
+}
+
+/**
+ * A list reminder was tapped while the Home Assistant app was closed: some app versions then open
+ * their start page instead of the notification's link. This script is loaded on every Home Assistant
+ * page, so it asks the integration whether a reminder is waiting for the signed-in person (once, for
+ * 10 minutes after it was sent) and goes there: on start and whenever the app comes back to the front.
+ */
+function watchListReminders() {
+  let busy = false;
+  const check = async () => {
+    const hass = document.querySelector("home-assistant")?.hass;
+    if (busy || document.visibilityState === "hidden" || !hass?.connection || !hass.user) return false;
+    busy = true;
+    try {
+      const res = await hass.callWS({ type: "family_calendar/pending_open" });
+      if (res?.url && res.url.startsWith("/")) {
+        window.history.pushState(null, "", res.url);
+        window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+      }
+    } catch { /* Family Calendar not set up (yet) */ }
+    busy = false;
+    return true;
+  };
+  let tries = 0;
+  const boot = setInterval(async () => { if ((await check()) || ++tries > 90) clearInterval(boot); }, 1000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(check, 700); });
 }
 
 export { FamilyCalendarCard, VERSION };
