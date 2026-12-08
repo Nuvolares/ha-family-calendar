@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 – 2026-12-07
+
+- Doodles + Panel app: while the Doodles tab is open the whole card is marked `data-panel-noswipe`, so a finger stroke that starts next to the drawing board (or on the tools) no longer swipes to another view.
+
 ## 0.10.1 – 2026-12-07
 
 - Day view: in a person's column, their events use only that person's color (no split stripes).

@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.10.1";
+const VERSION = "0.10.2";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1114,6 +1114,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const html = { calendar: () => this._calendarHtml(), chores: () => (this._choreMode === "rewards" ? this._rewardsHtml() : this._choresHtml()), lists: () => this._listsHtml(), meals: () => this._mealsHtml(), doodles: () => this._doodlesHtml() }[this._tab]();
     body.innerHTML = html;
     if (this._tab === "doodles") this._mountDoodle();
+    // While drawing, no touch on this card may swipe the Panel app's views (it skips
+    // gestures that start on an element with data-panel-noswipe).
+    this.toggleAttribute("data-panel-noswipe", this._tab === "doodles");
     const sc = body.querySelector(".scroll");
     if (sc && scroll != null) sc.scrollTop = scroll;
     this._placeNowLine();
@@ -1586,7 +1589,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           return `<button class="dz-thumb" data-a="dz-play" data-id="${esc(x.id)}" style="background:${esc(x.bg)}"><canvas data-thumb="${esc(x.id)}"></canvas><span>${m ? this._avatar(m, 18) : ""}${esc(this._fmt(new Date(x.created), { month: "short", day: "numeric" }))}</span></button>`;
         }).join("")}</div></div>`
       : "";
-    return `<div class="dz">${tools}
+    return `<div class="dz" data-panel-noswipe>${tools}
       <div class="dz-stage" data-panel-noswipe style="background:${esc(z.bg)}"><canvas class="dz-canvas"></canvas>${z.strokes.length ? "" : `<div class="dz-hint">Draw a Doodle ✏️</div>`}</div>
       <div class="dz-foot">${from}<span class="grow"></span><button class="pill primary big" data-a="dz-send" ${z.strokes.length ? "" : "disabled"}><ha-icon icon="mdi:send"></ha-icon>Send</button></div>
       ${gallery}</div>`;
