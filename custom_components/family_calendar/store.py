@@ -22,7 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
-from .doodles import GALLERY, DoodleFiles
+from .doodles import GALLERY, DoodleFiles, notify_targets
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -190,6 +190,10 @@ class FamilyData:
         member["birthday"] = _date(birthday, "birthday") if birthday else ""
         if isinstance(raw.get("calendars"), list):
             self._link_member(member["id"], raw["calendars"])
+        if isinstance(raw.get("phones"), list):
+            # this person's phones (notify.mobile_app_*), for doodle notifications
+            member["phones"] = [t for t in dict.fromkeys(raw["phones"]) if re.fullmatch(r"[a-z0-9_]{1,80}", str(t))]
+        member.setdefault("phones", [])
         await self._commit("members", structure=is_new or renamed)
         return member
 
@@ -643,25 +647,36 @@ class FamilyData:
             "by": by if sender else "",
             "bg": _color(raw.get("bg")) or "#ffffff",
             "aspect": round(aspect, 4),
+            # who it's for: a family member's id, or "" for everyone
+            "to": raw.get("to") if self.member(raw.get("to") or "") else "",
             "strokes": strokes,
         }
         # picture (PNG drawn by the card) + strokes, in Media → My media → doodles
         result = await self.doodles.async_save(doodle, raw.get("png"), sender["name"] if sender else "family")
         await self._commit("doodles")
         self.hass.bus.async_fire(f"{DOMAIN}_doodle", {"id": doodle["id"], "by": doodle["by"], "file": result["file"]})
-        self.hass.async_create_task(self._notify_doodle(doodle["id"], result["file"], sender["name"] if sender else ""))
+        self.hass.async_create_task(self._notify_doodle(doodle["id"], result["file"], sender, self.member(doodle["to"])))
         return result
 
-    async def _notify_doodle(self, doodle_id: str, file: str, sender: str) -> None:
-        """Push a notification (with the picture) to the chosen phones; tapping it plays the doodle."""
+    async def _notify_doodle(self, doodle_id: str, file: str, sender: dict | None, to: dict | None) -> None:
+        """Push a notification (with the picture) to the family's phones; tapping it plays the doodle.
+
+        For one person: only their phones. For everyone: every family member's phones.
+        The sender's own phones never get it.
+        """
         conf = self.data["settings"].get("doodle_notify") or {}
-        targets = conf.get("targets") or []
+        targets = notify_targets(self.members, sender, to, conf.get("targets"))
         if not targets:
             return
+        name = sender["name"] if sender else ""
         url = conf.get("url") or "/lovelace"
         url = f"{url}{'&' if '?' in url else '?'}doodle={doodle_id}"
+        if to:
+            title = f"{name or 'Someone'} sent you a doodle 💌"
+        else:
+            title = f"New doodle from {name} 💌" if name else "New family doodle 💌"
         payload = {
-            "title": f"New doodle from {sender} 💌" if sender else "New family doodle 💌",
+            "title": title,
             "message": "Tap to watch it being drawn ✏️",
             "data": {
                 "image": self.doodles.media_url(f"{file}.png"),
@@ -823,7 +838,7 @@ class FamilyData:
             "todo_sources": self.todo_sources,
             "settings": self.public_settings(),
             # Doodles without their strokes; the card loads those with doodle/get.
-            "doodles": [{**{k: d[k] for k in ("id", "created", "by", "bg", "aspect")}, "png": bool(d["png"])} for d in self.doodles.index[:GALLERY]],
+            "doodles": [{**{k: d[k] for k in ("id", "created", "by", "to", "bg", "aspect")}, "png": bool(d["png"])} for d in self.doodles.index[:GALLERY]],
             "meals": {k: v for k, v in self.data["meals"].items() if start <= k < end},
             "sources": self.sources,
         }

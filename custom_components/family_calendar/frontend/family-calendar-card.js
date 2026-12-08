@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.13.0";
+const VERSION = "0.14.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1709,12 +1709,24 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     </div></div>`, true);
   }
 
-  async _sendDoodle(by = "") {
+  /** Second step: "Who's it for?" (everyone, or one person; not the sender). */
+  _askRecipient(from) {
+    const members = this._members().filter((m) => m.id !== from);
+    if (!members.length) { this._closeDialog(); return this._sendDoodle(from, ""); }
+    this._form = { type: "recipient", from };
+    const tile = (id, avatar, name, color) => `<button class="sender" style="--c:${esc(color)}" data-a="dz-send-to" data-id="${esc(id)}">${avatar}<span>${esc(name)}</span></button>`;
+    this._showDialog(this._head("Who's it for? 💌") + `<div class="db"><div class="senders">
+      ${tile("", `<span class="av" style="--c:var(--fc-accent);--s:72px"><ha-icon icon="mdi:account-group"></ha-icon></span>`, "Everyone", "var(--fc-accent)")}
+      ${members.map((m) => tile(m.id, this._avatar(m, 72), m.name, m.color)).join("")}
+    </div></div>`, true);
+  }
+
+  async _sendDoodle(by = "", to = "") {
     const z = this._dzState();
     if (!z.strokes.length) return;
     z.by = by;
     const box = this._dzBox || { w: 4, h: 3 };
-    const doodle = { strokes: z.strokes, aspect: box.w / box.h, bg: z.bg, by: z.by };
+    const doodle = { strokes: z.strokes, aspect: box.w / box.h, bg: z.bg, by: z.by, to };
     try {
       // the picture for Media → My media → doodles (the strokes are kept for playback)
       const res = await this._call("doodle/save", { doodle: { ...doodle, png: doodlePng(doodle) } });
@@ -1761,7 +1773,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const m = this._member(doodle.by);
     const when = this._fmt(new Date(doodle.created), { weekday: "short", hour: "numeric", minute: "2-digit" });
     this._form = { type: "doodle", id };
-    this._showDialog(this._head(`${popup ? "New doodle " : "Doodle "}${m ? `from ${m.name}` : ""}`.trim() + " 💌")
+    const toM = this._member(doodle.to);
+    this._showDialog(this._head(`${popup ? "New doodle " : "Doodle "}${m ? `from ${m.name}` : ""}${toM ? ` to ${toM.name}` : ""}`.trim() + " 💌")
       + `<div class="db"><canvas class="dz-play"></canvas><div class="hint">${esc(when)}</div></div>
       <div class="df"><button class="pill danger" data-a="dz-delete" data-id="${esc(id)}"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button><span class="grow"></span>
       <button class="pill" data-a="dz-replay" data-id="${esc(id)}"><ha-icon icon="mdi:replay"></ha-icon>Play again</button><button class="pill primary" data-a="close">Close</button></div>`, true);
@@ -2091,6 +2104,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _onDialogChange(e) {
     const name = e.target.name;
     if (!this._form) return;
+    if (name?.startsWith("ph_") && this._form.edit) {
+      const root = this._dlgRoot();
+      this._form.edit.phones = [...root.querySelectorAll('input[name^="ph_"]')].filter((el) => el.checked).map((el) => el.name.slice(3));
+      return;
+    }
     if (name?.startsWith("dn_")) {
       this._saveDoodleNotify();
       return;
@@ -2189,11 +2207,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "edit-member": {
         this._readForm();
         const cals = this._allSources().filter((x) => (x.members || []).includes(d.id)).map((x) => x.entity);
-        f.edit = { ...this._member(d.id), cals };
+        f.edit = { ...this._member(d.id), cals, phones: [...(this._member(d.id)?.phones || [])] };
         this._renderForm();
         return;
       }
-      case "new-member": this._readForm(); f.edit = { name: "", color: COLORS[this._members().length % COLORS.length], emoji: "", person: "", birthday: "", cals: [] }; this._renderForm(); return;
+      case "new-member": this._readForm(); f.edit = { name: "", color: COLORS[this._members().length % COLORS.length], emoji: "", person: "", birthday: "", cals: [], phones: [] }; this._renderForm(); return;
       case "member-cal": {
         this._keepMember();
         f.edit.cals = f.edit.cals.includes(d.id) ? f.edit.cals.filter((x) => x !== d.id) : [...f.edit.cals, d.id];
@@ -2205,7 +2223,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "save-member": {
         this._readForm();
         const { cals, ...rest } = f.edit;
-        const m = { ...rest, name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, calendars: cals };
+        const m = { ...rest, name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, calendars: cals, phones: f.edit.phones || [] };
+        // first phone added: remember this dashboard page as the one notifications open
+        if ((f.edit.phones || []).length && !this._data?.settings?.doodle_notify?.url) {
+          this._call("settings/save", { settings: { doodle_notify: { targets: [], url: window.location.pathname } } }).catch(() => {});
+        }
         try { await this._call("member/save", { member: m }); f.edit = null; this._holCache = null; this._extKey = ""; } catch { return; }
         setTimeout(() => this._renderForm(), 400);
         return;
@@ -2267,7 +2289,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }
       case "submit": return this._submit(el);
       case "dn-here": e.preventDefault?.(); return this._saveDoodleNotify(window.location.pathname);
-      case "dz-send-as": this._closeDialog(); return this._sendDoodle(d.id);
+      case "dz-send-as": return this._askRecipient(d.id);
+      case "dz-send-to": this._closeDialog(); return this._sendDoodle(this._form?.from || "", d.id);
       case "pin-key": return this._pinKey(d.v);
       case "pin-new": this._readForm(); f.pinEdit = { mode: this._lockSettings().pin_set ? "change" : "new", locked: [...(this._lockSettings().locked?.length ? this._lockSettings().locked : LOCK_DEFAULT)] }; this._renderForm(); return;
       case "pin-cancel": f.pinEdit = null; this._renderForm(); return;
@@ -2818,23 +2841,34 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   /** Phones (Companion app) that get a notification with the picture when a doodle is sent. */
+  _phoneName(svc) {
+    return svc.replace(/^mobile_app_/, "").split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  }
+
+  /** A person's phones (Companion apps, notify.mobile_app_*), for doodle notifications. */
+  _phonePicker(selected) {
+    const phones = Object.keys(this._hass?.services?.notify || {}).filter((s) => s.startsWith("mobile_app_")).sort();
+    if (!phones.length) return `<div class="hint">No phones found. Install the Home Assistant Companion app on a phone and sign in; it then appears here.</div>`;
+    return `<div class="locks">${phones.map((svc) => `<label class="lockrow"><input type="checkbox" name="ph_${esc(svc)}" ${selected.includes(svc) ? "checked" : ""}><span>${esc(this._phoneName(svc))}<small class="hint"> · notify.${esc(svc)}</small></span></label>`).join("")}</div>
+      <div class="hint">Their phones get a notification for doodles sent to them or to everyone (not for their own).</div>`;
+  }
+
+  /** Which family members have phones, and which page a notification opens. */
   _doodleNotifySection() {
     const conf = this._data?.settings?.doodle_notify || { targets: [], url: "" };
-    const phones = Object.keys(this._hass?.services?.notify || {}).filter((s) => s.startsWith("mobile_app_")).sort();
-    if (!phones.length) {
-      return `<div class="hint">No phones found. Install the Home Assistant Companion app on a phone and sign in; it then appears here.</div>`;
-    }
-    const nice = (svc) => svc.replace(/^mobile_app_/, "").split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    const withPhones = this._members().filter((m) => (m.phones || []).length);
     const here = window.location.pathname;
-    return `<div class="hint">Ticked phones get a notification (with sound and the picture) for every new doodle. Tapping it opens the dashboard and plays the drawing.</div>
-      <div class="locks">${phones.map((svc) => `<label class="lockrow"><input type="checkbox" name="dn_${esc(svc)}" ${conf.targets.includes(svc) ? "checked" : ""}><span>${esc(nice(svc))}<small class="hint"> · notify.${esc(svc)}</small></span></label>`).join("")}</div>
-      ${conf.targets.length ? `<div class="hint">Opens: ${esc(conf.url || "(default dashboard)")}${conf.url !== here ? ` <a href="#" data-a="dn-here">Use this page</a>` : ""}</div>` : ""}`;
+    return `<div class="hint">New doodles notify the family's phones (with sound and the picture); tapping it opens the dashboard and plays the drawing. Add phones per person: edit a family member → Phones.</div>
+      ${withPhones.length
+        ? `<div class="hint">${withPhones.map((m) => `${esc(m.name)}: ${m.phones.map((p) => esc(this._phoneName(p))).join(", ")}`).join(" · ")}</div>
+           <div class="hint">Opens: ${esc(conf.url || "(default dashboard)")}${conf.url !== here ? ` <a href="#" data-a="dn-here">Use this page</a>` : ""}</div>`
+        : `<div class="hint">No phones linked to anyone yet.</div>`}`;
   }
 
   _saveDoodleNotify(urlOverride) {
     const root = this._dlgRoot();
     const conf = this._data?.settings?.doodle_notify || { targets: [], url: "" };
-    const targets = [...root.querySelectorAll('input[name^="dn_"]')].filter((el) => el.checked).map((el) => el.name.slice(3));
+    const targets = root ? [...root.querySelectorAll('input[name^="dn_"]')].filter((el) => el.checked).map((el) => el.name.slice(3)) : conf.targets || [];
     // the page the notification opens: this dashboard view (where the card is), unless chosen before
     const url = urlOverride || conf.url || window.location.pathname;
     this._call("settings/save", { settings: { doodle_notify: { targets, url } } }).then(() => setTimeout(() => this._renderForm(), 400)).catch(() => {});
@@ -2903,14 +2937,16 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="row"><span class="lbl">Photo from</span><select name="m_person"><option value="">— none —</option>${persons.map((p) => `<option value="${esc(p)}" ${m.person === p ? "selected" : ""}>${esc(this._hass.states[p].attributes.friendly_name || p)}</option>`).join("")}</select></div>
         <div class="row"><span class="lbl">Birthday</span><input type="date" name="m_birthday" value="${esc(m.birthday)}"></div>
         <div class="sec">Calendars</div>
-        ${this._allSources().length
-          ? `<div class="calpick">${this._allSources().map((x) => {
+        ${this._allSources().some((x) => !this._isFamilyCal(x.entity))
+          ? `<div class="calpick">${this._allSources().filter((x) => !this._isFamilyCal(x.entity)).map((x) => {
               const on = m.cals.includes(x.entity);
               const color = x.color || (on ? m.color : "") || this._srcColor(x);
               return `<button type="button" class="cal ${on ? "on" : ""}" style="--c:${esc(color)}" data-a="member-cal" data-id="${esc(x.entity)}"><span class="cdot"><ha-icon icon="mdi:calendar-sync"></ha-icon></span><span><b>${esc(this._srcName(x))}</b><small>${esc(x.entity.replace("calendar.", ""))}</small></span>${on ? `<ha-icon class="tick" icon="mdi:check-circle"></ha-icon>` : ""}</button>`;
             }).join("")}</div>
             <div class="hint">Pick the Home Assistant calendars that are ${esc(m.name || "this person")}'s (Google, school, sports...). Their events show in ${esc(m.name || "their")} color and filter.</div>`
           : `<div class="hint">No other calendars in Home Assistant yet. Google Calendar, CalDAV and Local Calendar ones appear here.</div>`}
+        <div class="sec">Phones</div>
+        ${this._phonePicker(m.phones || [])}
         <div class="hint">Birthdays appear on the calendar every year. Adding or renaming someone briefly reloads the Family Calendar entities.</div>
       </form>
       <div class="df"><button class="pill" data-a="cancel-member">Back</button><span class="grow"></span><button class="pill primary" data-a="save-member"><ha-icon icon="mdi:check"></ha-icon>Save</button></div>`;
@@ -3574,7 +3610,8 @@ const DIALOG_STYLE = `
 .key.ok { background:var(--fc-accent); color:#fff; }
 .locks { display:flex; flex-direction:column; gap:2px; margin:6px 0 10px; }
 .lockrow { display:flex; align-items:center; gap:10px; padding:6px 2px; cursor:pointer; }
-.lockrow input { width:18px; height:18px; accent-color:var(--fc-accent); }
+.lockrow input, .form .lockrow input { flex:0 0 auto; width:18px; height:18px; padding:0; margin:0; border:none; background:none; accent-color:var(--fc-accent); }
+.lockrow span { flex:1; min-width:0; }
 .pinedit { padding:4px 0 8px; }
 .calpick { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; margin:4px 0 6px; }
 .calpick.one { grid-template-columns:1fr; margin-top:10px; }

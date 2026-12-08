@@ -89,6 +89,7 @@ class DoodleFiles:
                     "by": meta.get("by", ""),
                     "bg": meta.get("bg", "#ffffff"),
                     "aspect": meta.get("aspect", 1.333),
+                    "to": meta.get("to", ""),
                     "png": png,
                     "file": path.stem,
                 }
@@ -170,6 +171,20 @@ class DoodleFiles:
         if raw:
             await self.hass.async_add_executor_job(self._set_png, doodle_id, raw)
             await self.async_refresh()
+
+
+def notify_targets(members: list[dict[str, Any]], sender: dict[str, Any] | None, to: dict[str, Any] | None, fallback: list[str] | None = None) -> list[str]:
+    """Phones to notify about a doodle.
+
+    For one person: only their phones. For everyone: every family member's phones
+    (or the old global list if nobody has phones yet). Never the sender's own phones.
+    """
+    if to:
+        targets = list(to.get("phones") or [])
+    else:
+        targets = [p for m in members for p in (m.get("phones") or [])] or list(fallback or [])
+    mine = set((sender or {}).get("phones") or [])
+    return [t for t in dict.fromkeys(targets) if t not in mine]
 
 
 def _stamp(created: str) -> str:

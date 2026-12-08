@@ -93,3 +93,18 @@ def test_media_url_for_phone_notifications():
     with tempfile.TemporaryDirectory() as tmp:
         files = doodles.DoodleFiles(FakeHass(tmp))
         assert files.media_url("2026-12-07_1520_alex_abc.png") == "/media/local/doodles/2026-12-07_1520_alex_abc.png"
+
+
+def test_notify_targets_skip_the_sender():
+    dad = {"id": "d", "phones": ["mobile_app_dad"]}
+    mom = {"id": "m", "phones": ["mobile_app_mom", "mobile_app_tablet"]}
+    kid = {"id": "k", "phones": []}
+    fam = [dad, mom, kid]
+    # to everyone, sent by dad: everybody's phones but dad's
+    assert doodles.notify_targets(fam, dad, None) == ["mobile_app_mom", "mobile_app_tablet"]
+    # to mom only
+    assert doodles.notify_targets(fam, kid, mom) == ["mobile_app_mom", "mobile_app_tablet"]
+    # to dad, sent by dad: nobody
+    assert doodles.notify_targets(fam, dad, dad) == []
+    # nobody has phones yet: the old global list is used
+    assert doodles.notify_targets([kid], None, None, ["mobile_app_x"]) == ["mobile_app_x"]

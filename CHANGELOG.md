@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 – 2026-12-07
+
+- **Phones belong to family members:** edit a person → *Phones* (their Home Assistant Companion apps).
+- **Send to everyone or to one person:** after "Who's sending this?" comes "Who's it for?". Everyone = all family members' phones except the sender's own; one person = only their phones ("Alex sent you a doodle 💌"). The sender's phones never get their own doodle.
+- The playback shows "from … to …". The family calendar is no longer offered as a person's own calendar.
+
 ## 0.13.0 – 2026-12-07
 
 - **Doodle notifications to phones:** Settings → *Doodle notifications* lists the Home Assistant Companion apps (`notify.mobile_app_*`). Ticked phones get a notification with sound and the doodle's picture for every new doodle.
