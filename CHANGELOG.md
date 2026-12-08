@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.1 – 2026-12-08
+
+- **Doorbell: the last picture right away.** While the live stream starts, the box shows the last picture of the camera's device (e.g. its snapshot or last-event image entity; otherwise the camera's current still) with "Live in a moment…", then fades to the live picture once it plays. Pick another picture in Settings → Overview → Doorbell → *While loading*.
+- Doorbell: no colored frame around the box any more.
+
 ## 0.20.0 – 2026-12-08
 
 - **Doorbell on the Overview:** pick a doorbell entity and a camera in Settings → Overview → Doorbell. While the doorbell is ringing (its state is the one you set, `on` by default), the Overview shows the camera live in the doodles' place, in the same card style with a glowing frame and a ringing bell. When the doorbell goes back to normal, the doodles return. **Open** shows the camera full screen.

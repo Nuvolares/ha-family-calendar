@@ -11,6 +11,7 @@ WIDGETS = ("doodles", "chores", "meals", "lists")
 TODO_RE = re.compile(r"^todo\.[a-z0-9_]{1,120}$")
 ENTITY_RE = re.compile(r"^[a-z_]{1,40}\.[a-z0-9_]{1,120}$")
 CAMERA_RE = re.compile(r"^camera\.[a-z0-9_]{1,120}$")
+STILL_RE = re.compile(r"^(image|camera)\.[a-z0-9_]{1,120}$")
 
 
 def _pick(values: Any, allowed: tuple[str, ...]) -> list[str]:
@@ -46,4 +47,6 @@ def clean_screen(raw: dict[str, Any]) -> dict[str, Any]:
         "bell_state": str(raw.get("bell_state") or "on").strip()[:40] or "on",
         "bell_camera": cam if CAMERA_RE.match(cam := str(raw.get("bell_camera") or "")) else "",
         "bell_hold": _int(raw.get("bell_hold"), 60, 5, 600),
+        # picture shown until the live stream plays ("" = automatic: an image of the camera's device)
+        "bell_still": still if STILL_RE.match(still := str(raw.get("bell_still") or "")) else "",
     }
