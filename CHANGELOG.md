@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 – 2026-12-08
+
+- **The Overview fits the screen:** it is never taller than the screen and never scrolls. The calendar and the boxes on the right are all cards with the same header, so their tops line up. Boxes share the height: what doesn't fit shows as "+N more" in the box header, and the doodle gets the space that's left. All lists are in one Lists box with a switcher. On phones the boxes sit two by two under the calendar.
+- **The Overview calendar starts in Day view** (change it in Settings → Overview).
+- **Start page in the card editor:** any page (Overview, Chores, Lists, ...) can be the start page, not only a calendar view. Settings → Home screen in the card still wins when it is set.
+- **To-do items for family members:** tap the person icon next to an item (Lists page and Overview) to link it to one or more family members; their avatars show on the item. Stored in the integration, works with every to-do list.
+
 ## 0.16.0 – 2026-12-08
 
 - **Overview page:** the calendar on the left (two thirds, in its own view) and, stacked on the right, the newest doodles (drawn stroke by stroke, then flipping to the next), today's chores, today's meals and to-do lists. Choose what it shows in Settings → Overview.

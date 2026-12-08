@@ -93,6 +93,8 @@ def _default() -> dict[str, Any]:
         "redemptions": [],
         # Per-list settings for HA's to-do lists (own name, icon, hidden).
         "todo_sources": [],
+        # Who a to-do item is for: {todo entity: {item uid: [member ids]}}.
+        "todo_who": {},
         # family_calendar: an HA calendar (e.g. Google) that holds the family events instead of HA.
         "settings": {"family_calendar": ""},
         # "Draw a Doodle": drawings as strokes (newest first), so screens can play them back.
@@ -742,6 +744,39 @@ class FamilyData:
         await self._commit("lists")
         return src
 
+    async def assign_todo(self, entity: str, uid: str, members: list[Any]) -> dict[str, list[str]]:
+        """Link a to-do item to family members (empty list = nobody)."""
+        entity, uid = _text(entity, 120), _text(uid, 200)
+        if not entity.startswith("todo.") or not uid:
+            raise FamilyError("Pick a to-do item")
+        known = {m["id"] for m in self.members}
+        ids = [m for m in dict.fromkeys(members) if m in known]
+        items = self.data["todo_who"].setdefault(entity, {})
+        items.pop(uid, None)
+        if ids:
+            items[uid] = ids
+            while len(items) > 500:  # forget the oldest links of long-gone items
+                items.pop(next(iter(items)))
+        if not items:
+            self.data["todo_who"].pop(entity, None)
+        await self._commit("lists")
+        return items
+
+    async def prune_todo(self, entity: str, uids: list[Any]) -> None:
+        """Forget links of items that no longer exist in the list."""
+        items = self.data["todo_who"].get(entity)
+        if not items:
+            return
+        keep = {str(u) for u in uids}
+        gone = [u for u in items if u not in keep]
+        if not gone:
+            return
+        for u in gone:
+            items.pop(u)
+        if not items:
+            self.data["todo_who"].pop(entity, None)
+        await self._commit("lists")
+
     async def delete_todo(self, entity: str) -> None:
         self.data["todo_sources"] = [s for s in self.todo_sources if s["entity"] != entity]
         await self._commit("lists")
@@ -844,6 +879,7 @@ class FamilyData:
             "chores": list(self.data["chores"].values()),
             "completions": {k: v for k, v in self.data["completions"].items() if start <= k < end},
             "todo_sources": self.todo_sources,
+            "todo_who": self.data["todo_who"],
             "settings": self.public_settings(),
             # Doodles without their strokes; the card loads those with doodle/get.
             "doodles": [{**{k: d[k] for k in ("id", "created", "by", "to", "bg", "aspect")}, "png": bool(d["png"])} for d in self.doodles.index[:GALLERY]],

@@ -146,6 +146,10 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
             return await data.delete_doodle(p.get("id", ""))
         case "todo/save":
             return await data.save_todo(p.get("list") or {})
+        case "todo/assign":
+            return await data.assign_todo(p.get("entity", ""), p.get("uid", ""), list(p.get("members") or []))
+        case "todo/prune":
+            return await data.prune_todo(p.get("entity", ""), list(p.get("uids") or []))
         case "todo/delete":
             return await data.delete_todo(p.get("entity", ""))
         case "source/save":

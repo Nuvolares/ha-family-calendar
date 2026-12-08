@@ -29,7 +29,7 @@ It is one custom integration that also serves its own dashboard card (`custom:fa
 **Chores, lists, meals**
 - **Chores:** a column per member with a progress bar. Chores can repeat every day, on weekdays, on chosen days, or happen once, and each one is worth 1–5 ⭐. Tap a chore to check it off (with confetti). Pick **several people** when you create a chore to give each of them their own copy.
 - **Rewards:** Chores → **Rewards**. Create rewards with a star price (e.g. 🍦 Ice cream = 10 ⭐), for everyone or for certain kids. Each person sees their stars to spend, how close they are to each reward, and **Redeem** spends the stars. Recently redeemed rewards can be undone. Redeeming fires a `family_calendar_reward` event.
-- **Lists:** your Home Assistant to-do lists (Shopping list, Local To-do, Google Tasks, ...), with live updates. Add, check off, remove and clear completed items. In **Settings → Lists** give a list your own name and icon, or hide it. New lists are made in Home Assistant (e.g. the Local To-do integration) and show up automatically.
+- **Lists:** your Home Assistant to-do lists (Shopping list, Local To-do, Google Tasks, ...), with live updates. Add, check off, remove and clear completed items. Tap the person icon next to an item to link it to family members (their avatars show on the item). In **Settings → Lists** give a list your own name and icon, or hide it. New lists are made in Home Assistant (e.g. the Local To-do integration) and show up automatically.
 - **Meals:** a week grid (Breakfast, Lunch, Dinner, Snack by default).
 
 **Draw a Doodle**
@@ -41,7 +41,8 @@ It is one custom integration that also serves its own dashboard card (`custom:fa
 - Each sent doodle also fires a `family_calendar_doodle` event in Home Assistant (with `id`, `by` and `file`) for your own automations.
 
 **Overview and home screen**
-- The **Overview** page puts the calendar on the left (two thirds of the width, in its own view: Day, Week, Month or Schedule) and stacks boxes on the right: **Doodles** (the newest ones, each drawn stroke by stroke and then flipped to the next), **today's chores** (tap to check off), **today's meals** and your **to-do lists** (check off and add items). Pick what it shows in **Settings → Overview**.
+- The **Overview** page puts the calendar on the left (two thirds of the width, Day view unless you pick Week, Month or Schedule) and stacks boxes on the right: **Doodles** (the newest ones, each drawn stroke by stroke and then flipped to the next), **today's chores** (tap to check off), **today's meals** and your **to-do lists** (one box, switch between lists; check off and add items). Pick what it shows in **Settings → Overview**.
+- The Overview always fits the screen and never scrolls: what doesn't fit in a box shows as "+N more".
 - **Settings → Menu:** sort the pages of the side menu with the arrows and hide the ones you don't use.
 - **Settings → Home screen:** the page the card starts on, and whether it goes back there (to today, closing pop-ups that are only being looked at) after 30 seconds to 30 minutes without a touch. Forms being filled in are never closed.
 - These settings are stored in the integration, so every screen with the card uses them.
@@ -82,7 +83,8 @@ To add Google calendars: **Settings → Devices & services → Add integration �
 
 | Option | Default | |
 |---|---|---|
-| `default_view` | `month` | `day`, `week`, `month`, `schedule` |
+| `start_page` | first page in the menu | `overview`, `calendar`, `chores`, `lists`, `meals`, `doodles` (Settings → Home screen wins when set) |
+| `default_view` | `month` | calendar view: `day`, `week`, `month`, `schedule` |
 | `theme` | `auto` | see Themes |
 | `month_themes` | – | override `auto` per month, e.g. `{ 8: autumn }` |
 | `background` | `theme` | `theme`, `transparent`, `glass` |
