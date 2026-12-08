@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.14.1";
+const VERSION = "0.15.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1695,10 +1695,19 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     }
   }
 
-  /** "Who's sending this?": large picture tiles with the name below. */
+  /** The family member signed in to Home Assistant (their person entity belongs to this user), if any. */
+  _meMember() {
+    const uid = this._hass?.user?.id;
+    if (!uid) return null;
+    return this._members().find((m) => m.person && this._hass.states[m.person]?.attributes?.user_id === uid) || null;
+  }
+
+  /** "Who's sending this?": large picture tiles with the name below. Skipped when a family member is signed in. */
   _askSender() {
     const z = this._dzState();
     if (!z.strokes.length) return this._toast("Draw something first ✏️");
+    const me = this._meMember();
+    if (me) return this._askRecipient(me.id);
     const members = this._members();
     if (!members.length) return this._sendDoodle("");
     this._form = { type: "sender" };
@@ -1709,9 +1718,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     </div></div>`, true);
   }
 
-  /** Second step: "Who's it for?" (everyone, or one person; not the sender). */
+  /** Second step: "Who's it for?" (everyone, or one person with a linked phone; not the sender). */
   _askRecipient(from) {
-    const members = this._members().filter((m) => m.id !== from);
+    const members = this._members().filter((m) => m.id !== from && (m.phones || []).length);
     if (!members.length) { this._closeDialog(); return this._sendDoodle(from, ""); }
     this._form = { type: "recipient", from };
     const tile = (id, avatar, name, color) => `<button class="sender" style="--c:${esc(color)}" data-a="dz-send-to" data-id="${esc(id)}">${avatar}<span>${esc(name)}</span></button>`;
@@ -2944,7 +2953,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="sec">Color</div>
         <div class="row colors">${COLORS.map((c) => `<button type="button" class="sw ${m.color === c ? "on" : ""}" style="--c:${c}" data-a="member-color" data-v="${c}"></button>`).join("")}</div>
         <div class="row"><span class="lbl">Emoji</span><input name="m_emoji" placeholder="e.g. 🦖 (optional)" value="${esc(m.emoji)}" maxlength="8"></div>
-        <div class="row"><span class="lbl">Photo from</span><select name="m_person"><option value="">— none —</option>${persons.map((p) => `<option value="${esc(p)}" ${m.person === p ? "selected" : ""}>${esc(this._hass.states[p].attributes.friendly_name || p)}</option>`).join("")}</select></div>
+        <div class="row"><span class="lbl">Person</span><select name="m_person"><option value="">— none —</option>${persons.map((p) => `<option value="${esc(p)}" ${m.person === p ? "selected" : ""}>${esc(this._hass.states[p].attributes.friendly_name || p)}</option>`).join("")}</select></div>
+        <div class="hint">Their photo, and how the card knows it's them when they're signed in (Doodles are then sent from them automatically).</div>
         <div class="row"><span class="lbl">Birthday</span><input type="date" name="m_birthday" value="${esc(m.birthday)}"></div>
         <div class="sec">Calendars</div>
         ${this._allSources().some((x) => !this._isFamilyCal(x.entity))

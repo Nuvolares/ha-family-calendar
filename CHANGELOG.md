@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0 – 2026-12-08
+
+- **Doodles know who is signed in:** if the Home Assistant user belongs to a family member (the *Person* in that member's settings), the card skips "Who's sending this?" and sends the doodle from them. Other users, such as a wall-tablet account, still pick the sender.
+- **"Who's it for?" only lists people who can receive it:** Everyone, plus family members with a linked phone (never the sender). If nobody can be picked, the doodle goes to everyone right away.
+- The member setting *Photo from* is now called *Person*.
+
 ## 0.14.1 – 2026-12-07
 
 - Fix: the sender picked in "Who's sending this?" was lost when choosing "Who's it for?", so doodles went out as from "Family" (and the sender's own phone wasn't skipped).
