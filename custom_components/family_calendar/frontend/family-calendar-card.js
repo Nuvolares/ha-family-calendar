@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.23.1";
+const VERSION = "0.24.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -323,6 +323,7 @@ const TABS = {
 const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["schedule", "Schedule"]];
 // Overview: the calendar on the left, these boxes stacked on the right (in this order)
 const OV_WIDGETS = [["doodles", "Doodles (newest, flipping through)"], ["chores", "Today's chores"], ["meals", "Today's meals"], ["lists", "Lists (to-dos, shopping)"]];
+const CHORE_EVERY = [[30, "every 30 minutes"], [60, "every hour"], [120, "every 2 hours"]];
 const PEOPLE_TABS = ["calendar", "chores", "lists", "overview"];
 const ACTIVITY = ["pointerdown", "keydown", "wheel", "touchstart"];
 const IDLE_CHOICES =[[0, "Never"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [600, "10 minutes"], [1800, "30 minutes"]];
@@ -2368,7 +2369,25 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (this._listLinkDone) return false;
     this._listLinkDone = true;
     let id = "";
-    try { id = new URLSearchParams(window.location.search).get("list") || ""; } catch { /* ignore */ }
+    let tab = "";
+    try {
+      const q = new URLSearchParams(window.location.search);
+      id = q.get("list") || "";
+      tab = q.get("tab") || "";
+    } catch { /* ignore */ }
+    if (tab === "chores" && !id) {
+      // the chore summary was tapped: open the Chores page
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("tab");
+        window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      } catch { /* ignore */ }
+      this._tab = "chores";
+      this._choreMode = "chores";
+      this._cursor = new Date();
+      this._linkHold = Date.now();
+      return true;
+    }
     if (!/^todo\.[a-z0-9_]+$/.test(id)) return false;
     try {
       const url = new URL(window.location.href);
@@ -2740,7 +2759,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   /** Keep typed member fields when the member form re-renders. */
   _keepMember() {
     const f = this._readForm();
-    Object.assign(f.edit, { name: f.m_name ?? f.edit.name, emoji: f.m_emoji ?? f.edit.emoji, person: f.m_person ?? f.edit.person, birthday: f.m_birthday ?? f.edit.birthday });
+    Object.assign(f.edit, { name: f.m_name ?? f.edit.name, emoji: f.m_emoji ?? f.edit.emoji, person: f.m_person ?? f.edit.person, birthday: f.m_birthday ?? f.edit.birthday, kid: f.m_kid ?? f.edit.kid });
   }
 
   /** Keep typed calendar fields when the calendar form re-renders. */
@@ -2770,6 +2789,16 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (name?.startsWith("ph_") && this._form.edit) {
       const root = this._dlgRoot();
       this._form.edit.phones = [...root.querySelectorAll('input[name^="ph_"]')].filter((el) => el.checked).map((el) => el.name.slice(3));
+      return;
+    }
+    if (name?.startsWith("cn_p_") || name === "cn_every") {
+      const root = this._dlgRoot();
+      const chore_notify = {
+        parents: [...root.querySelectorAll('input[name^="cn_p_"]')].filter((el) => el.checked).map((el) => el.name.slice(5)),
+        every: Number(root.querySelector('[name="cn_every"]')?.value || 60),
+      };
+      this._data.settings = { ...this._data.settings, chore_notify };
+      this._call("settings/save", { settings: { chore_notify } }).then(() => this._renderForm()).catch(() => {});
       return;
     }
     if (name?.startsWith("dn_")) {
@@ -2913,7 +2942,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "save-member": {
         this._readForm();
         const { cals, photo, photoNew, ...rest } = f.edit;
-        const m = { ...rest, ...(photoNew !== undefined ? { photo: photoNew } : {}), name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, calendars: cals, phones: f.edit.phones || [] };
+        const m = { ...rest, ...(photoNew !== undefined ? { photo: photoNew } : {}), name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, kid: !!f.m_kid, calendars: cals, phones: f.edit.phones || [] };
         // first phone added: remember this dashboard page as the one notifications open
         if ((f.edit.phones || []).length && !this._data?.settings?.doodle_notify?.url) {
           this._call("settings/save", { settings: { doodle_notify: { targets: [], url: window.location.pathname } } }).catch(() => {});
@@ -2930,6 +2959,15 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         return;
       }
       case "set-page": this._form.page = d.v || ""; this._renderForm(); return;
+      case "chores-test": {
+        const m = this._member(this._dlgRoot()?.querySelector('[name="cn_test"]')?.value || "");
+        if (!m) return;
+        try {
+          const res = await this._call("chores/test", { member: m.id });
+          this._toast(res?.sent ? `Test sent to ${m.name}'s ${res.sent === 1 ? "phone" : `${res.sent} phones`} 📲` : "Nothing sent: check the phones in Family → their settings.");
+        } catch { /* toast shown */ }
+        return;
+      }
       case "bell-test": this._dingDong(); return;
       case "list-remind": {
         const form = this._dlgRoot()?.querySelector('form[data-form="list"]');
@@ -3679,6 +3717,28 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in Menu & home screen.</div>`}`;
   }
 
+  _choreNotify() {
+    const cn = this._data?.settings?.chore_notify || {};
+    return { parents: cn.parents || [], every: Number(cn.every || 60) };
+  }
+
+  /** Settings → Chores: which parents get the kids' chore summary, and how often. */
+  _choreNotifySection() {
+    const cn = this._choreNotify();
+    const ms = this._members();
+    const grownups = ms.filter((m) => !m.kid);
+    const kids = ms.filter((m) => m.kid);
+    const can = (m) => (m.phones || []).length;
+    return `<div class="sec">Summary for parents</div>
+      <div class="hint">When ${kids.length ? esc(kids.map((m) => m.name).join(", ")) : "the kids"} tick chores off, they're collected and sent as one message${cn.parents.length ? "" : " (off until a parent is picked)"}: who did what, with their stars. Nothing is sent when nothing was done.${kids.length ? "" : " Mark the kids first: Family → their settings → Kid."}</div>
+      ${grownups.length ? `<div class="mchips">${grownups.map((m) => `<label class="mchip ${can(m) ? "" : "dim"}" style="--c:${esc(m.color)}"><input type="checkbox" name="cn_p_${esc(m.id)}" ${cn.parents.includes(m.id) ? "checked" : ""} ${can(m) ? "" : "disabled"} hidden>${this._avatar(m, 26)}<span>${esc(m.name)}</span></label>`).join("")}</div>
+        <div class="hint">Parents get it on their own phones (Family → their settings → Phones)${grownups.some((m) => !can(m)) ? `; greyed out, no phone linked: ${esc(grownups.filter((m) => !can(m)).map((m) => m.name).join(", "))}` : ""}. Tapping it opens the Chores page.</div>` : `<div class="none">Add the grown-ups in Family first.</div>`}
+      <div class="form"><div class="row"><span class="lbl">Send</span><select name="cn_every">${CHORE_EVERY.map(([v, l]) => `<option value="${v}" ${cn.every === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div></div>
+      ${grownups.some(can) ? `<div class="sec">Test</div>
+<div class="form"><div class="row"><span class="lbl">Send to</span><select name="cn_test">${grownups.filter(can).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select><button type="button" class="pill" data-a="chores-test"><ha-icon icon="mdi:send-outline"></ha-icon>Send test</button></div></div>
+        <div class="hint">Sends the summary that would go out next (or the kids' chores done so far today) to that parent's phones now.</div>` : ""}`;
+  }
+
   /** The tiles of the settings start page: [page, icon, title, summary]. */
   _settingTiles() {
     const ms = this._members();
@@ -3699,6 +3759,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ["doorbell", "mdi:doorbell-video", "Doorbell", s.bell_entity ? `${name(s.bell_entity)}${s.bell_camera ? ` · ${name(s.bell_camera)}` : ""}${s.bell_actions.length ? ` · ${s.bell_actions.length} action${s.bell_actions.length === 1 ? "" : "s"}` : ""}` : "Off"],
       ["calendars", "mdi:calendar-multiple", "Calendars", `Family events: ${this._familyCal() ? name(this._familyCal()) : "Home Assistant"} · ${shown} other${shown === 1 ? "" : "s"} shown`],
       ["lists", "mdi:format-list-checks", "Lists", `${lists.length} list${lists.length === 1 ? "" : "s"}${reminders ? ` · ${reminders} with arrival reminder` : ""}`],
+      ["chores", "mdi:check-circle-outline", "Chores", (() => {
+        const cn = this._choreNotify();
+        const names = cn.parents.map((id) => this._member(id)?.name).filter(Boolean);
+        return names.length ? `Summary to ${names.join(", ")} · ${CHORE_EVERY.find(([v]) => v === cn.every)?.[1] || "every hour"}` : "No summary to parents";
+      })()],
       ["doodles", "mdi:draw", "Doodle notifications", phones ? `${phones} ${phones === 1 ? "person" : "people"} with phones` : "No phones linked"],
       ["lock", "mdi:lock-outline", "Parent lock", lock.pin_set ? "PIN set" : "No PIN"],
     ];
@@ -3828,6 +3893,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="row"><span class="lbl">Person</span><select name="m_person"><option value="">— none —</option>${persons.map((p) => `<option value="${esc(p)}" ${m.person === p ? "selected" : ""}>${esc(this._hass.states[p].attributes.friendly_name || p)}</option>`).join("")}</select></div>
         <div class="hint">Their Home Assistant person: their picture (unless a photo is added above), and how the card knows it's them when they're signed in (Doodles are then sent from them automatically).</div>
         <div class="row"><span class="lbl">Birthday</span><input type="date" name="m_birthday" value="${esc(m.birthday)}"></div>
+        <div class="row"><label class="tog"><input type="checkbox" name="m_kid" ${m.kid ? "checked" : ""}><span></span>Kid</label></div>
+        <div class="hint">The chores kids tick off are collected for the parents' summary (Settings → Chores).</div>
         <div class="sec">Calendars</div>
         ${this._allSources().some((x) => !this._isFamilyCal(x.entity))
           ? `<div class="calpick">${this._allSources().filter((x) => !this._isFamilyCal(x.entity)).map((x) => {
@@ -3847,7 +3914,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const ms = this._members();
       const pages = {
         family: () => `        <div class="sec">Family members</div>
-        ${ms.map((m, i) => `<div class="mrow">${this._avatar(m, 36)}<span class="mn">${esc(m.name)}${m.birthday ? `<small>🎂 ${esc(this._fmt(parseYmd(m.birthday), { month: "short", day: "numeric" }))}</small>` : ""}</span>
+        ${ms.map((m, i) => `<div class="mrow">${this._avatar(m, 36)}<span class="mn">${esc(m.name)}${m.birthday || m.kid ? `<small>${m.kid ? "Kid" : ""}${m.kid && m.birthday ? " · " : ""}${m.birthday ? `🎂 ${esc(this._fmt(parseYmd(m.birthday), { month: "short", day: "numeric" }))}` : ""}</small>` : ""}</span>
           <button class="ib mini" data-a="move-member" data-id="${esc(m.id)}" data-dir="-1" ${i === 0 ? "disabled" : ""}><ha-icon icon="mdi:chevron-up"></ha-icon></button>
           <button class="ib mini" data-a="move-member" data-id="${esc(m.id)}" data-dir="1" ${i === ms.length - 1 ? "disabled" : ""}><ha-icon icon="mdi:chevron-down"></ha-icon></button>
           <button class="ib mini" data-a="edit-member" data-id="${esc(m.id)}"><ha-icon icon="mdi:pencil"></ha-icon></button>
@@ -3890,6 +3957,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             <button class="ib mini" data-a="toggle-list" data-id="${esc(x.entity)}" title="${x.hidden ? "Show" : "Hide"}"><ha-icon icon="${x.hidden ? "mdi:eye-off-outline" : "mdi:eye-outline"}"></ha-icon></button>
             <button class="ib mini" data-a="edit-list" data-id="${esc(x.entity)}" title="Name, icon"><ha-icon icon="mdi:pencil"></ha-icon></button></div>`).join("") || `<div class="none">No to-do lists in Home Assistant yet (Local To-do, Google Tasks, Shopping list...).</div>`}
 `,
+        chores: () => this._choreNotifySection(),
         doodles: () => `        <div class="sec">Doodle notifications</div>
         ${this._doodleNotifySection()}
 `,

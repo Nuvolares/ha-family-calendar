@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
 from .doodles import GALLERY, DoodleFiles, notify_targets
+from .digest import clean_every, queue_add, queue_remove
 from .photos import (
     FOLDER as PHOTO_FOLDER,
     URL as PHOTO_URL,
@@ -103,6 +104,8 @@ def _default() -> dict[str, Any]:
         "redemptions": [],
         # Per-list settings for HA's to-do lists (own name, icon, hidden).
         "todo_sources": [],
+        # Chores kids ticked off since the last summary to the parents (see chorenotify.py).
+        "chore_queue": [],
         # Who a to-do item is for: {todo entity: {item uid: [member ids]}}.
         "todo_who": {},
         # family_calendar: an HA calendar (e.g. Google) that holds the family events instead of HA.
@@ -127,6 +130,9 @@ class FamilyData:
         self.on_structure_change = None  # set by __init__: reload entities
         self.on_screen_change = None  # set by __init__: doorbell actions follow the settings
         self.reminders = None  # set by __init__: list reminders on arrival
+        self.chore_digest = None  # set by __init__: the kids' chore summary for the parents
+        # member id -> (dashboard link, until): opened by the app even when it ignored a notification's link
+        self.pending_open: dict[str, tuple[str, float]] = {}
         self.doodles = DoodleFiles(hass)  # files in the media folder: Media → My media → doodles
         self._tokens: dict[str, float] = {}  # parent-lock unlock tokens -> expiry (monotonic)
         self._bad_pins = 0
@@ -209,6 +215,9 @@ class FamilyData:
             # this person's phones (notify.mobile_app_*), for doodle notifications
             member["phones"] = [t for t in dict.fromkeys(raw["phones"]) if re.fullmatch(r"[a-z0-9_]{1,80}", str(t))]
         member.setdefault("phones", [])
+        if "kid" in raw:
+            member["kid"] = bool(raw.get("kid"))
+        member.setdefault("kid", False)
         if "photo" in raw:
             # own photo: a JPEG data URL from the card, or "" to remove it
             await self._set_photo(member, raw.get("photo") or "")
@@ -426,12 +435,52 @@ class FamilyData:
         now_done = (chore_id not in completions) if done is None else done
         if now_done:
             completions[chore_id] = chore.get("member") or (by if by and self.member(by) else "")
+            who = self.member(completions[chore_id])
+            if who and who.get("kid") and self.chore_notify["parents"]:
+                # collected for the parents' summary
+                self.data["chore_queue"] = queue_add(self.data.get("chore_queue") or [], self._chore_entry(chore, day, who["id"]))
         else:
             completions.pop(chore_id, None)
             if not completions:
                 self.data["completions"].pop(day, None)
+            self.data["chore_queue"] = queue_remove(self.data.get("chore_queue") or [], chore_id, day)
         await self._commit("chores")
         return now_done
+
+    @staticmethod
+    def _chore_entry(chore: dict[str, Any], day: str, member_id: str) -> dict[str, Any]:
+        return {"chore": chore["id"], "day": day, "member": member_id, "title": chore["title"], "emoji": chore.get("emoji") or "", "stars": chore.get("stars") or 1}
+
+    @property
+    def chore_notify(self) -> dict[str, Any]:
+        """Chore summary settings: parents (member ids) and every (minutes)."""
+        conf = self.data["settings"].get("chore_notify") or {}
+        return {"parents": list(conf.get("parents") or []), "every": clean_every(conf.get("every"))}
+
+    def kid_chores_today(self, day: str) -> list[dict[str, Any]]:
+        """Chores the kids have done on this day (for a test summary)."""
+        out = []
+        for chore_id, member_id in (self.data["completions"].get(day) or {}).items():
+            chore, who = self.data["chores"].get(chore_id), self.member(member_id)
+            if chore and who and who.get("kid"):
+                out.append(self._chore_entry(chore, day, member_id))
+        return out
+
+    async def clear_chore_queue(self) -> None:
+        self.data["chore_queue"] = []
+        await self._store.async_save(self.data)
+
+    def set_pending(self, member_id: str, url: str, seconds: int = 600) -> None:
+        self.pending_open[member_id] = (url, time.time() + seconds)
+
+    def take_pending(self, user_id: str) -> str:
+        """The link waiting for this Home Assistant user (once), or ""."""
+        for member in self.members:
+            state = self.hass.states.get(member.get("person") or "")
+            if state and state.attributes.get("user_id") == user_id:
+                url, until = self.pending_open.pop(member["id"], ("", 0))
+                return url if until > time.time() else ""
+        return ""
 
     def chores_on(self, day: date) -> list[dict[str, Any]]:
         return [c for c in self.data["chores"].values() if rec.chore_due(c, day)]
@@ -563,6 +612,7 @@ class FamilyData:
             "unlock_minutes": UNLOCK_MINUTES,
             "doodle_notify": self.data["settings"].get("doodle_notify") or {"targets": [], "url": ""},
             "screen": self.data["settings"].get("screen") or {},
+            "chore_notify": self.chore_notify,
         }
 
     def is_unlocked(self, token: str | None) -> bool:
@@ -635,6 +685,13 @@ class FamilyData:
             targets = [t for t in dict.fromkeys(dn.get("targets") or []) if re.fullmatch(r"[a-z0-9_]{1,80}", str(t))]
             url = _text(dn.get("url"), 200)
             self.data["settings"]["doodle_notify"] = {"targets": targets, "url": url if url.startswith("/") else ""}
+        if isinstance(raw.get("chore_notify"), dict):
+            # parents (grown-ups) who get the kids' chore summary, and how often
+            cn = raw["chore_notify"]
+            parents = [m for m in dict.fromkeys(cn.get("parents") or []) if (x := self.member(m)) and not x.get("kid")]
+            self.data["settings"]["chore_notify"] = {"parents": parents, "every": clean_every(cn.get("every"))}
+            if not parents:
+                self.data["chore_queue"] = []
         if isinstance(raw.get("screen"), dict):
             self.data["settings"]["screen"] = clean_screen(raw["screen"])
             if self.on_screen_change:

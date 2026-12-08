@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.0 – 2026-12-08
+
+- **Chore summary for parents:** mark the kids (Family → their settings → *Kid*), then pick in **Settings → Chores** which parents get the summary and how often (every 30 minutes, every hour or every 2 hours). The chores the kids tick off are collected and sent as one message per interval to the parents' phones: each kid with their chores and stars. Nothing is sent when nothing was done, and a chore that's un-ticked before the summary goes out is left out. Tapping it opens the Chores page (also when the app was closed). **Send test** sends it to one parent right away.
+
 ## 0.23.1 – 2026-12-08
 
 - Fix: tapping a list reminder while the Home Assistant app was closed opened the app's start dashboard instead of the list (the app ignores the notification's link on a cold start). Now the integration remembers the reminder for 10 minutes, and when that person opens the app (on any dashboard) or brings it back to the front, it goes straight to the list, once.

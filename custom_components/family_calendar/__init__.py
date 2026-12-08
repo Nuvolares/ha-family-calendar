@@ -23,6 +23,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .arrive import ArrivalReminders
 from .bell import DoorbellActions
+from .chorenotify import ChoreDigest
 from .const import DOMAIN, FRONTEND_FILE, FRONTEND_URL, PLATFORMS, VERSION
 from .photos import FOLDER as PHOTO_FOLDER, URL as PHOTO_URL
 from .store import FamilyData
@@ -77,6 +78,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bo
     data.reminders = reminders
     reminders.async_start()
     entry.async_on_unload(reminders.async_stop)
+    # the kids' done chores, collected and sent to the parents every 30 / 60 / 120 minutes
+    digest = ChoreDigest(hass, data)
+    data.chore_digest = digest
+    digest.async_start()
+    entry.async_on_unload(digest.async_stop)
 
     # Up to 0.2.0 the integration made its own to-do lists; the card now uses
     # Home Assistant's lists, so remove those old entities.

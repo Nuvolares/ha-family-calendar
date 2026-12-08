@@ -33,6 +33,7 @@ ACTION_LOCK = {
     "todo/save": "settings",
     "todo/delete": "settings",
     "todo/remind": "settings",
+    "chores/test": "settings",
     "chore/save": "chores",
     "chore/delete": "chores",
     "reward/save": "rewards",
@@ -60,7 +61,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
 def ws_pending_open(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """A list reminder this user hasn't opened yet: the app opens it even if it ignored the notification's link."""
     data = hass.data.get(DOMAIN)
-    url = data.reminders.take_pending(connection.user.id) if data and data.reminders and connection.user else ""
+    url = data.take_pending(connection.user.id) if data and connection.user else ""
     connection.send_result(msg["id"], {"url": url})
 
 
@@ -181,6 +182,16 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
             for member in targets:
                 sent += await data.reminders.async_send(entity, member, "the store (test)")
             return {"sent": sent, "empty": sent == 0}
+        case "chores/test":
+            # Settings → Chores → Send test: the summary to one parent's phones now
+            if data.chore_digest is None:
+                raise FamilyError("The chore summary is not running")
+            member = data.member(p.get("member", ""))
+            if not member or member.get("kid"):
+                raise FamilyError("Pick a parent")
+            if not member.get("phones"):
+                raise FamilyError(f"{member['name']} has no phone linked (Family → {member['name']} → Phones)")
+            return {"sent": await data.chore_digest.async_test(member["id"])}
         case "todo/delete":
             return await data.delete_todo(p.get("entity", ""))
         case "source/save":
