@@ -22,6 +22,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, FRONTEND_FILE, FRONTEND_URL, PLATFORMS, VERSION
+from .photos import FOLDER as PHOTO_FOLDER, URL as PHOTO_URL
 from .store import FamilyData
 from .websocket import async_register_websocket
 
@@ -33,7 +34,13 @@ type FamilyConfigEntry = ConfigEntry[FamilyData]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Serve the card and register the websocket API (once per HA start)."""
     path = Path(__file__).parent / "frontend" / FRONTEND_FILE
-    await hass.http.async_register_static_paths([StaticPathConfig(FRONTEND_URL, str(path), False)])
+    # members' own photos (random file names, see photos.py)
+    photos = Path(hass.config.path(PHOTO_FOLDER))
+    await hass.async_add_executor_job(lambda: photos.mkdir(parents=True, exist_ok=True))
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(FRONTEND_URL, str(path), False),
+        StaticPathConfig(PHOTO_URL, str(photos), True),
+    ])
     add_extra_js_url(hass, f"{FRONTEND_URL}?v={VERSION}")
     async_register_websocket(hass)
 

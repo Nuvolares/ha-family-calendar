@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 import hashlib
 import logging
+from pathlib import Path
 import re
 import secrets
 import time
@@ -23,6 +24,15 @@ from homeassistant.util import dt as dt_util
 from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
 from .doodles import GALLERY, DoodleFiles, notify_targets
+from .photos import (
+    FOLDER as PHOTO_FOLDER,
+    URL as PHOTO_URL,
+    PhotoError,
+    decode_photo,
+    new_name,
+    remove_photo,
+    write_photo,
+)
 from .screen import clean_screen
 
 _LOGGER = logging.getLogger(__name__)
@@ -197,12 +207,34 @@ class FamilyData:
             # this person's phones (notify.mobile_app_*), for doodle notifications
             member["phones"] = [t for t in dict.fromkeys(raw["phones"]) if re.fullmatch(r"[a-z0-9_]{1,80}", str(t))]
         member.setdefault("phones", [])
+        if "photo" in raw:
+            # own photo: a JPEG data URL from the card, or "" to remove it
+            await self._set_photo(member, raw.get("photo") or "")
+        member.setdefault("photo", "")
         await self._commit("members", structure=is_new or renamed)
         return member
 
+    async def _set_photo(self, member: dict[str, Any], data: str) -> None:
+        folder = Path(self.hass.config.path(PHOTO_FOLDER))
+        old = member.get("photo") or ""
+        if data:
+            try:
+                raw = decode_photo(data)
+            except PhotoError as err:
+                raise FamilyError(str(err)) from err
+            name = new_name(member["id"])
+            await self.hass.async_add_executor_job(write_photo, folder, name, raw)
+            member["photo"] = f"{PHOTO_URL}/{name}"
+        else:
+            member["photo"] = ""
+        if old:
+            await self.hass.async_add_executor_job(remove_photo, folder, old)
+
     async def delete_member(self, member_id: str) -> None:
-        if not self.member(member_id):
+        if not (gone := self.member(member_id)):
             raise FamilyError("Unknown family member")
+        if gone.get("photo"):
+            await self.hass.async_add_executor_job(remove_photo, Path(self.hass.config.path(PHOTO_FOLDER)), gone["photo"])
         self.data["members"] = [m for m in self.members if m["id"] != member_id]
         for event in self.data["events"].values():
             event["members"] = [m for m in event.get("members", []) if m != member_id]

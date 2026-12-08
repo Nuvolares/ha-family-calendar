@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0 – 2026-12-08
+
+- **Photos for family members:** edit a member → *Photo* → **Add photo** (camera or gallery on a phone or tablet). The card crops it to a square and it's used everywhere instead of the initial or emoji, also for members without a Home Assistant account. It wins over the *Person*'s picture; **Remove** goes back to that.
+- Photos are saved in `<config>/family_calendar_photos` with random file names and removed when the photo is changed or the member is deleted.
+
 ## 0.17.1 – 2026-12-08
 
 - Fix: on a wall tablet the keyboard closed right after tapping "Add…" (the Overview redrew itself when the keyboard made the screen smaller). The card now keeps its height while typing, and a redraw keeps the field, the text and the cursor.

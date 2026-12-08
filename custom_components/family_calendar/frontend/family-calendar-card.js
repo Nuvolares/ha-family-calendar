@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.17.1";
+const VERSION = "0.18.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1086,7 +1086,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
   _avatar(m, size = 28) {
     if (!m) return "";
-    const pic = m.person && this._hass?.states[m.person]?.attributes.entity_picture;
+    // own photo first, then the picture of their Home Assistant person
+    const pic = (m.photoNew ?? m.photo) || (m.person && this._hass?.states[m.person]?.attributes.entity_picture);
     const inner = pic ? `<img src="${esc(pic)}" alt="">` : esc(m.emoji || m.name.slice(0, 1).toUpperCase());
     return `<span class="av" style="--c:${esc(m.color)};--s:${size}px;color:${textOn(m.color)}">${inner}</span>`;
   }
@@ -2564,6 +2565,17 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _onDialogChange(e) {
     const name = e.target.name;
     if (!this._form) return;
+    if (name === "m_photo" && this._form.edit) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      this._keepMember();
+      squarePhoto(file).then((url) => {
+        if (!this._form?.edit) return;
+        this._form.edit.photoNew = url;
+        this._renderForm();
+      }).catch(() => this._toast("That picture can't be opened. Try a JPEG or PNG."));
+      return;
+    }
     if (name?.startsWith("ph_") && this._form.edit) {
       const root = this._dlgRoot();
       this._form.edit.phones = [...root.querySelectorAll('input[name^="ph_"]')].filter((el) => el.checked).map((el) => el.name.slice(3));
@@ -2699,10 +2711,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }
       case "cancel-member": f.edit = null; this._renderForm(); return;
       case "member-color": this._keepMember(); f.edit.color = d.v; this._renderForm(); return;
+      case "member-photo-del": this._keepMember(); f.edit.photoNew = ""; this._renderForm(); return;
       case "save-member": {
         this._readForm();
-        const { cals, ...rest } = f.edit;
-        const m = { ...rest, name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, calendars: cals, phones: f.edit.phones || [] };
+        const { cals, photo, photoNew, ...rest } = f.edit;
+        const m = { ...rest, ...(photoNew !== undefined ? { photo: photoNew } : {}), name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, calendars: cals, phones: f.edit.phones || [] };
         // first phone added: remember this dashboard page as the one notifications open
         if ((f.edit.phones || []).length && !this._data?.settings?.doodle_notify?.url) {
           this._call("settings/save", { settings: { doodle_notify: { targets: [], url: window.location.pathname } } }).catch(() => {});
@@ -3489,8 +3502,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="sec">Color</div>
         <div class="row colors">${COLORS.map((c) => `<button type="button" class="sw ${m.color === c ? "on" : ""}" style="--c:${c}" data-a="member-color" data-v="${c}"></button>`).join("")}</div>
         <div class="row"><span class="lbl">Emoji</span><input name="m_emoji" placeholder="e.g. 🦖 (optional)" value="${esc(m.emoji)}" maxlength="8"></div>
+        <div class="row"><span class="lbl">Photo</span><label class="pill"><ha-icon icon="mdi:camera-outline"></ha-icon>${(m.photoNew ?? m.photo) ? "Change photo" : "Add photo"}<input type="file" accept="image/*" name="m_photo" hidden></label>${(m.photoNew ?? m.photo) ? `<button type="button" class="pill" data-a="member-photo-del"><ha-icon icon="mdi:close"></ha-icon>Remove</button>` : ""}</div>
+        <div class="hint">For people without a Home Assistant account. It's used instead of the Person's picture.</div>
         <div class="row"><span class="lbl">Person</span><select name="m_person"><option value="">— none —</option>${persons.map((p) => `<option value="${esc(p)}" ${m.person === p ? "selected" : ""}>${esc(this._hass.states[p].attributes.friendly_name || p)}</option>`).join("")}</select></div>
-        <div class="hint">Their photo, and how the card knows it's them when they're signed in (Doodles are then sent from them automatically).</div>
+        <div class="hint">Their Home Assistant person: their picture (unless a photo is added above), and how the card knows it's them when they're signed in (Doodles are then sent from them automatically).</div>
         <div class="row"><span class="lbl">Birthday</span><input type="date" name="m_birthday" value="${esc(m.birthday)}"></div>
         <div class="sec">Calendars</div>
         ${this._allSources().some((x) => !this._isFamilyCal(x.entity))
@@ -3624,6 +3639,28 @@ export function doodlePng(doodle, width = 1200) {
 }
 
 /** Paper + all strokes, up to `upto` points in total (for playback), letterboxed into the canvas. */
+/** A photo file -> a centered square JPEG data URL (small enough to store and show fast). */
+export function squarePhoto(file, size = 320) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      if (!side) { URL.revokeObjectURL(url); return reject(new Error("empty")); }
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("bad image")); };
+    img.src = url;
+  });
+}
+
 export function renderDoodle(ctx, doodle, W, H, upto = Infinity) {
   ctx.clearRect(0, 0, W, H);
   const aspect = doodle.aspect || W / H;
