@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.18.0";
+const VERSION = "0.19.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -323,6 +323,7 @@ const TABS = {
 const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["schedule", "Schedule"]];
 // Overview: the calendar on the left, these boxes stacked on the right (in this order)
 const OV_WIDGETS = [["doodles", "Doodles (newest, flipping through)"], ["chores", "Today's chores"], ["meals", "Today's meals"], ["lists", "Lists (to-dos, shopping)"]];
+const PEOPLE_TABS = ["calendar", "chores", "lists", "overview"];
 const ACTIVITY = ["pointerdown", "keydown", "wheel", "touchstart"];
 const IDLE_CHOICES =[[0, "Never"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [600, "10 minutes"], [1800, "30 minutes"]];
 const LOCK_LABELS = {
@@ -1173,6 +1174,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const cur = VIEWS.find(([v]) => v === this._view) || VIEWS[2];
     const viewPill = `<button class="vpill ${this._vmenu ? "open" : ""}" data-a="vmenu"><ha-icon icon="${VIEW_ICONS[cur[0]]}"></ha-icon><span>${cur[1]}</span><ha-icon class="chev" icon="mdi:chevron-down"></ha-icon></button>`;
     const sources = this._sources().filter((x) => !this._isFamilyCal(x.entity) && !this._isLinked(x));
+    // the view pill only on the calendar; the people only where they filter something
+    const showView = this._tab === "calendar";
+    const showPeople = PEOPLE_TABS.includes(this._tab);
+    if (!showView) this._vmenu = false;
+    const was = this._hdrShown || { view: showView, people: showPeople };
+    this._hdrShown = { view: showView, people: showPeople };
     const menu = this._vmenu
       ? `<div class="vmenu">${VIEWS.map(([v, l]) => `<button class="${this._view === v && this._tab === "calendar" ? "on" : ""}" data-a="view" data-view="${v}"><ha-icon icon="${VIEW_ICONS[v]}"></ha-icon><span>${l}</span>${this._view === v ? `<ha-icon class="tick" icon="mdi:check"></ha-icon>` : ""}</button>`).join("")}
          ${sources.length ? `<div class="vsec">Calendars</div>${sources.map((x) => `<button data-a="filter" data-id="src:${esc(x.entity)}"><i style="--c:${esc(this._srcColor(x))}" class="${this._hidden.has(`src:${x.entity}`) ? "off" : ""}"></i><span>${esc(this._srcName(x))}</span><ha-icon class="tick" icon="${this._hidden.has(`src:${x.entity}`) ? "mdi:eye-off-outline" : "mdi:eye-outline"}"></ha-icon></button>`).join("")}` : ""}</div>`
@@ -1183,9 +1190,26 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           ${c.title ? `<div class="ttl">${esc(c.title)}</div>` : ""}
           <div class="big">${esc(this._fmt(now, { weekday: "long", month: "long", day: "numeric" }))}</div>
         </div>
-        <div class="right">${c.show_clock ? `<div class="clock">${esc(this._time(now))}</div>` : ""}${wx}${this._lockSettings().pin_set && this._token() ? `<button class="vpill lockpill" data-a="lock-now" title="Lock again"><ha-icon icon="mdi:lock-open-variant-outline"></ha-icon><span>Lock</span></button>` : ""}${viewPill}</div>
+        <div class="right">${c.show_clock ? `<div class="clock">${esc(this._time(now))}</div>` : ""}${wx}${this._lockSettings().pin_set && this._token() ? `<button class="vpill lockpill" data-a="lock-now" title="Lock again"><ha-icon icon="mdi:lock-open-variant-outline"></ha-icon><span>Lock</span></button>` : ""}<div class="vwrap ${was.view ? "in" : ""}"><div>${viewPill}</div></div></div>
       </div>
-      ${chips}${menu}`;
+      <div class="pwrap ${was.people ? "in" : ""}"><div class="pinner">${chips}</div></div>${menu}`;
+    if (was.view !== showView || was.people !== showPeople) {
+      void hdr.offsetHeight; // lay out the old state first, so the change slides
+      hdr.querySelector(".vwrap")?.classList.toggle("in", showView);
+      hdr.querySelector(".pwrap")?.classList.toggle("in", showPeople);
+    }
+  }
+
+  /** Is this person (or "" = the family / anyone) switched on in the pills at the top? */
+  _shown(memberId) {
+    return !this._hidden.has(memberId || "_family");
+  }
+
+  /** To-do items linked only to people switched off in the pills are left out. */
+  _itemShown(entity, item) {
+    if (!this._hidden.size || !this._listPeople(this._todoAll().find((x) => x.entity === entity))) return true;
+    const who = this._itemWho(entity, item.uid);
+    return !who.length || who.some((m) => this._shown(m.id));
   }
 
   /** "Family" pill: shared events filter, filled by today's "Anyone" chores. */
@@ -1540,8 +1564,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const date = this._cursor;
     const done = this._data.completions[day] || {};
     const due = this._data.chores.filter((c) => choreDue(c, date));
-    const cols = this._members().map((m) => ({ id: m.id, name: m.name, m }));
-    if (due.some((c) => !c.member) || !cols.length) cols.push({ id: "", name: "Anyone", m: null });
+    const cols = this._members().filter((m) => this._shown(m.id)).map((m) => ({ id: m.id, name: m.name, m }));
+    if ((due.some((c) => !c.member) || !this._members().length) && this._shown("")) cols.push({ id: "", name: "Anyone", m: null });
+    if (!cols.length) return this._toolbar(title, this._choreSwitch()) + `<div class="empty"><ha-icon icon="mdi:account-off-outline"></ha-icon><p>Everyone is switched off.<br>Tap a person at the top to show their chores.</p></div>`;
     const order = { morning: 0, afternoon: 1, evening: 2, "": 3 };
     const title = day === this._today() ? `Today · ${this._fmt(date, { weekday: "long", month: "long", day: "numeric" })}` : this._fmt(date, { weekday: "long", month: "long", day: "numeric" });
     const body = cols.map((col) => {
@@ -1746,10 +1771,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const items = this._todoItems?.[lst.entity];
     const feat = Number(this._hass.states[lst.entity]?.attributes.supported_features || 0);
     const canAdd = !!(feat & 1), canDelete = !!(feat & 2), canUpdate = !!(feat & 4);
-    const count = (x) => (this._todoItems?.[x.entity] || []).filter((i) => i.status !== "completed").length;
+    const count = (x) => (this._todoItems?.[x.entity] || []).filter((i) => i.status !== "completed" && this._itemShown(x.entity, i)).length;
     const tabs = `<div class="ltabs">${lists.map((x) => `<button class="pill ${x === lst ? "on" : ""}" data-a="list" data-id="${esc(x.entity)}"><ha-icon icon="${esc(this._todoIcon(x))}"></ha-icon>${esc(this._todoName(x))}<span class="cnt">${count(x)}</span></button>`).join("")}</div>`;
-    const open = (items || []).filter((i) => i.status !== "completed");
-    const closed = (items || []).filter((i) => i.status === "completed");
+    const open = (items || []).filter((i) => i.status !== "completed" && this._itemShown(lst.entity, i));
+    const closed = (items || []).filter((i) => i.status === "completed" && this._itemShown(lst.entity, i));
     const row = (i) => `<div class="item ${i.status === "completed" ? "done" : ""}">${canUpdate ? `<button class="cb" data-a="item-toggle" data-id="${esc(i.uid)}"><ha-icon icon="${i.status === "completed" ? "mdi:checkbox-marked-circle" : "mdi:checkbox-blank-circle-outline"}"></ha-icon></button>` : ""}
       <span class="it">${esc(i.summary)}${i.due ? `<small> · ${esc(String(i.due).slice(0, 10))}</small>` : ""}</span>${this._whoBtn(lst.entity, i, 26)}${canDelete ? `<button class="ib mini" data-a="item-del" data-id="${esc(i.uid)}" title="Remove"><ha-icon icon="mdi:close"></ha-icon></button>` : ""}</div>`;
     return `${tabs}<div class="list scroll">
@@ -1964,7 +1989,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const day = this._today();
     const done = this._data.completions?.[day] || {};
     const due = (this._data.chores || []).filter((c) => choreDue(c, now));
-    const groups = [...this._members().map((m) => ({ id: m.id, m })), { id: "", m: null }];
+    const groups = [...this._members().map((m) => ({ id: m.id, m })), { id: "", m: null }].filter((g) => this._shown(g.id));
     const order = { morning: 0, afternoon: 1, evening: 2, "": 3 };
     const rows = groups.map(({ id, m }) => {
       const mine = due.filter((c) => (c.member || "") === id).sort((a, b) => order[a.time || ""] - order[b.time || ""]);
@@ -1997,10 +2022,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (!lists.length) return this._ovBox("ovlist", "mdi:format-list-checks", "Lists", "lists", `<div class="none">No to-do lists in Home Assistant yet.</div>`);
     // one box for all lists: pills switch between them
     const x = lists.find((l) => l.entity === this._ovListId) || lists[0];
-    const count = (l) => (this._todoItems?.[l.entity] || []).filter((i) => i.status !== "completed").length;
+    const count = (l) => (this._todoItems?.[l.entity] || []).filter((i) => i.status !== "completed" && this._itemShown(l.entity, i)).length;
     const items = this._todoItems?.[x.entity];
     const feat = Number(this._hass.states[x.entity]?.attributes.supported_features || 0);
-    const open = (items || []).filter((i) => i.status !== "completed");
+    const open = (items || []).filter((i) => i.status !== "completed" && this._itemShown(x.entity, i));
     const shown = open.slice(0, 40);
     const rows = items === undefined ? `<div class="none">Loading…</div>`
       : shown.map((i) => `<div class="item" data-fit>${feat & 4 ? `<button class="cb" data-a="item-toggle" data-id="${esc(i.uid)}" data-list="${esc(x.entity)}"><ha-icon icon="mdi:checkbox-blank-circle-outline"></ha-icon></button>` : ""}<span class="it">${esc(i.summary)}</span>${this._whoBtn(x.entity, i, 22)}</div>`).join("")
@@ -3751,6 +3776,13 @@ ha-card.bg-glass { background:rgba(30,32,44,0.45) !important; backdrop-filter:bl
 .pchores { font-size:15px; letter-spacing:1px; margin-top:1px; }
 @container (max-width: 150px) { .pchores, .pinfo small { display:none; } }
 @container (max-width: 80px) { .pinfo { display:none; } }
+.vwrap { display:grid; grid-template-columns:0fr; opacity:0; transform:translateX(60px); margin-left:-14px; transition:grid-template-columns .4s ease, opacity .3s ease, transform .4s ease, margin-left .4s ease; pointer-events:none; }
+.vwrap > div { min-width:0; overflow:hidden; }
+.vwrap.in { grid-template-columns:1fr; opacity:1; transform:none; margin-left:0; pointer-events:auto; }
+.pwrap { display:grid; grid-template-rows:0fr; opacity:0; transform:translateY(-14px); transition:grid-template-rows .4s ease, opacity .3s ease, transform .4s ease; pointer-events:none; }
+.pwrap > .pinner { min-height:0; overflow:hidden; padding:3px; margin:-3px; }
+.pwrap.in { grid-template-rows:1fr; opacity:1; transform:none; pointer-events:auto; }
+@media (prefers-reduced-motion: reduce) { .vwrap, .pwrap { transition:none; } }
 .vpill { display:flex; align-items:center; gap:6px; border:none; background:var(--fc-soft); color:var(--fc-text); border-radius:999px; padding:8px 12px 8px 14px; font:inherit; font-size:15px; font-weight:600; cursor:pointer; }
 .vpill ha-icon { --mdc-icon-size:20px; color:var(--fc-accent); }
 .vpill .chev { transition:transform .2s; color:var(--fc-muted); }

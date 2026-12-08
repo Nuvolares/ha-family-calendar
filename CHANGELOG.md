@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.0 – 2026-12-08
+
+- **The header only shows what the page uses:** the calendar view switch (Month ▾) is only on the Calendar page; it slides in from the right when you open the Calendar and slides out to the right when you leave it. The family pills are shown on Calendar, Chores, Lists and Overview; on Meals and Doodles they slide up out of the way and the page grows into the space (and shrinks again when they slide back in).
+- **The family pills filter chores and to-dos too:** switching a person off hides their chores (Chores page and Overview) and to-do items linked only to them (Lists page and Overview). The *Family* pill hides the "Anyone" chores. Items linked to nobody always show.
+
 ## 0.18.0 – 2026-12-08
 
 - **Photos for family members:** edit a member → *Photo* → **Add photo** (camera or gallery on a phone or tablet). The card crops it to a square and it's used everywhere instead of the initial or emoji, also for members without a Home Assistant account. It wins over the *Person*'s picture; **Remove** goes back to that.
