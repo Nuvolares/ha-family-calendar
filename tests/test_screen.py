@@ -35,6 +35,8 @@ def test_keeps_valid_settings():
         "bell_camera": "",
         "bell_hold": 60,
         "bell_still": "",
+        "bell_actions": [],
+        "bell_sound": True,
     }
 
 
@@ -56,3 +58,29 @@ def test_drops_invalid_values():
     assert out["ov_doodles"] == 20
     assert screen.clean_screen({"home": "overview", "idle": 99999})["idle"] == 3600
     assert screen.clean_screen({"home": "overview"})["home"] == "overview"
+
+
+def test_doorbell_actions():
+    out = screen.clean_screen({"bell_actions": ["switch.tablet_screen", "button.tablet_bring_to_foreground", "sensor.nope", "switch.tablet_screen", 5]})
+    assert out["bell_actions"] == ["switch.tablet_screen", "button.tablet_bring_to_foreground"]
+    assert screen.action_service("switch.tablet_screen") == ("switch", "turn_on")
+    assert screen.action_service("light.tablet_screen") == ("light", "turn_on")
+    assert screen.action_service("button.tablet_load_start_url") == ("button", "press")
+    assert screen.action_service("script.doorbell") == ("script", "turn_on")
+    assert screen.action_service("sensor.x") is None
+
+
+def test_bell_sound():
+    assert screen.clean_screen({})["bell_sound"] is True
+    assert screen.clean_screen({"bell_sound": False})["bell_sound"] is False
+
+
+def test_is_ring():
+    assert screen.is_ring("binary_sensor.door", "off", "on", "on")
+    assert not screen.is_ring("binary_sensor.door", "on", "on", "on")  # still ringing: once only
+    assert not screen.is_ring("binary_sensor.door", "on", "off", "on")
+    assert screen.is_ring("sensor.door", "idle", "Ringing", "ringing")
+    assert not screen.is_ring("binary_sensor.door", "off", "unavailable", "unavailable")
+    assert screen.is_ring("event.door_ding", "2026-12-08T10:00:00", "2026-12-08T10:05:00", "")
+    assert not screen.is_ring("event.door_ding", None, "2026-12-08T10:05:00", "")  # Home Assistant just started
+    assert not screen.is_ring("event.door_ding", "unavailable", "2026-12-08T10:05:00", "")

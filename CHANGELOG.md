@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.0 – 2026-12-08
+
+- **Doorbell: Additional actions.** Settings → Overview → Doorbell → *Additional actions*: pick switches, lights, buttons, scripts, scenes or automations to switch on / press / run when the doorbell rings, e.g. each wall tablet's Fully Kiosk *Screen* switch so its screen wakes up. Home Assistant does this itself, once per ring, even when no dashboard is open.
+- **Doorbell: ding-dong.** Every screen with the card plays a two-tone chime when the doorbell starts ringing (switch it off, or try it with *Test*, in the Doorbell settings). Browsers only allow sound after the screen was touched once; Fully Kiosk can also allow it with *Autoplay audio*.
+- Fix: changing several screen settings quickly could undo an earlier change when the card reloaded before the save was stored.
+
 ## 0.20.2 – 2026-12-08
 
 - **Own icon:** the integration ships its icon (`brand/icon.png`, `brand/icon@2x.png`), shown in Settings → Devices & services on Home Assistant 2026.3 and newer.

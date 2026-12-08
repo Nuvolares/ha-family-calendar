@@ -21,6 +21,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
+from .bell import DoorbellActions
 from .const import DOMAIN, FRONTEND_FILE, FRONTEND_URL, PLATFORMS, VERSION
 from .photos import FOLDER as PHOTO_FOLDER, URL as PHOTO_URL
 from .store import FamilyData
@@ -65,6 +66,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bo
         hass.config_entries.async_schedule_reload(entry.entry_id)
 
     data.on_structure_change = _reload
+    # Settings → Overview → Doorbell → Additional actions
+    bell = DoorbellActions(hass, data)
+    data.on_screen_change = bell.async_update
+    bell.async_update()
+    entry.async_on_unload(bell.async_stop)
 
     # Up to 0.2.0 the integration made its own to-do lists; the card now uses
     # Home Assistant's lists, so remove those old entities.

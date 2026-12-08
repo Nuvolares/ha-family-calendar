@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.20.2";
+const VERSION = "0.21.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -490,6 +490,23 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (this._bellEl && !this._bellEl._img) this._bellEl.hass = hass;
   }
 
+  /** The doorbell chime. Browsers only play sound after a touch on the page, so the audio is unlocked on the first touch. */
+  _dingDong() {
+    const ctx = this._audioCtx();
+    if (!ctx) return;
+    const play = () => dingDong(ctx);
+    if (ctx.state === "running") play();
+    else ctx.resume().then(play).catch(() => {});
+  }
+
+  _audioCtx() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!this._actx && AC) {
+      try { this._actx = new AC(); } catch { this._actx = null; }
+    }
+    return this._actx;
+  }
+
   /** Is the doorbell ringing? (Settings → Overview → Doorbell) */
   _ringing() {
     const s = this._screen();
@@ -512,6 +529,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (ring === !!this._ring) return;
     this._ring = ring;
     this._ringAt = ring ? new Date() : null;
+    if (ring && this._screen().bell_sound !== false) this._dingDong();
     if (!ring) { this._bellEl = null; this._bellLive = false; clearInterval(this._bellPoll); } // stop streaming
     if (this._tab === "overview") this._renderBody();
   }
@@ -543,7 +561,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     window.addEventListener("pointerup", this._up);
     // any touch, click or key anywhere on the page counts as "someone is using it"
     this._lastAct = Date.now();
-    this._act ||= () => { this._lastAct = Date.now(); };
+    this._act ||= () => {
+      this._lastAct = Date.now();
+      // a touch allows sound: get the doorbell chime ready
+      if (this._screen().bell_entity && this._screen().bell_sound !== false) {
+        const ctx = this._audioCtx();
+        if (ctx?.state === "suspended") ctx.resume().catch(() => {});
+      }
+    };
     for (const t of ACTIVITY) window.addEventListener(t, this._act, { capture: true, passive: true });
     clearInterval(this._idleTimer);
     this._idleTimer = setInterval(() => this._idleCheck(), 5000);
@@ -641,6 +666,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ov_widgets: Array.isArray(s.ov_widgets) ? s.ov_widgets : OV_WIDGETS.map(([k]) => k),
       ov_lists: s.ov_lists || [], ov_doodles: Number(s.ov_doodles || 5),
       bell_entity: s.bell_entity || "", bell_state: s.bell_state || "on", bell_camera: s.bell_camera || "", bell_hold: Number(s.bell_hold || 60), bell_still: s.bell_still || "",
+      bell_actions: Array.isArray(s.bell_actions) ? s.bell_actions : [], bell_sound: s.bell_sound !== false,
     };
   }
 
@@ -696,6 +722,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     try {
       const data = await this._hass.callWS({ type: `${WS}/fetch`, start, end });
       if (token !== this._fetchToken) return;
+      if (this._pendingScreen) data.settings = { ...data.settings, screen: this._pendingScreen };
       this._data = data;
       this._error = "";
       if (!this._homeDone) {
@@ -2739,6 +2766,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         bell_camera: val("sc_bell_camera", cur.bell_camera),
         bell_hold: Number(val("sc_bell_hold", cur.bell_hold)),
         bell_still: val("sc_bell_still", cur.bell_still),
+        bell_sound: root.querySelector('[name="sc_bell_sound"]') ? root.querySelector('[name="sc_bell_sound"]').checked : cur.bell_sound,
+        bell_actions: name === "sc_bell_add" && e.target.value && !cur.bell_actions.includes(e.target.value) ? [...cur.bell_actions, e.target.value] : cur.bell_actions,
         ov_lists: root.querySelector('input[name^="sc_l_"]')
           ? [...root.querySelectorAll('input[name^="sc_l_"]')].filter((el) => el.checked).map((el) => el.name.slice(5))
           : cur.ov_lists,
@@ -2872,6 +2901,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         await this._call("member/delete", { id: d.id }).catch(() => {});
         setTimeout(() => this._renderForm(), 400);
         return;
+      }
+      case "bell-test": this._dingDong(); return;
+      case "bell-act-del": {
+        const cur = this._screenFull();
+        return this._saveScreen({ ...cur, bell_actions: cur.bell_actions.filter((x) => x !== d.id) });
       }
       case "menu-move": {
         const cur = this._screenFull();
@@ -3577,6 +3611,22 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in the menu above.</div>`}`;
   }
 
+  /** Settings → Overview → Doorbell → Additional actions (run by the integration on each ring). */
+  _bellActions(s, states, name) {
+    const verb = { button: "Press", input_button: "Press", script: "Run", automation: "Trigger", scene: "Turn on" };
+    const icon = { switch: "mdi:toggle-switch-outline", light: "mdi:lightbulb-outline", button: "mdi:gesture-tap-button", input_button: "mdi:gesture-tap-button", script: "mdi:script-text-outline", scene: "mdi:palette-outline", automation: "mdi:robot-outline", input_boolean: "mdi:toggle-switch-outline", fan: "mdi:fan", siren: "mdi:bullhorn-outline" };
+    const domain = (id) => id.split(".")[0];
+    const tablet = (id) => /screen|kiosk|fully|tablet|display|foreground|wake|panel/i.test(`${id} ${name(id)}`);
+    const choices = Object.keys(states).filter((id) => icon[domain(id)] && !s.bell_actions.includes(id))
+      .sort((a, b) => Number(tablet(b)) - Number(tablet(a)) || name(a).localeCompare(name(b)));
+    const rows = s.bell_actions.map((id) => `<div class="mrow"><span class="av" style="--c:var(--fc-accent);--s:32px"><ha-icon icon="${icon[domain(id)] || "mdi:flash"}"></ha-icon></span>
+      <span class="mn ${states[id] ? "" : "dim"}">${esc(verb[domain(id)] || "Turn on")} ${esc(name(id))}<small>${esc(id)}${states[id] ? "" : " · not found"}</small></span>
+      <button class="ib mini" data-a="bell-act-del" data-id="${esc(id)}" title="Remove"><ha-icon icon="mdi:close"></ha-icon></button></div>`).join("");
+    return `<div class="sec">Additional actions</div>${rows}
+      <div class="form"><div class="row"><span class="lbl">Add</span><select name="sc_bell_add"><option value="">— pick a switch, light, button, script… —</option>${choices.map((id) => `<option value="${esc(id)}">${esc(verb[domain(id)] || "Turn on")}: ${esc(name(id))} · ${esc(id)}</option>`).join("")}</select></div></div>
+      <div class="hint">Done by Home Assistant once on every ring, even when no screen is open. E.g. a wall tablet's Fully Kiosk <i>Screen</i> switch turns its screen on (add one per tablet), or <i>Bring to foreground</i> shows the dashboard.</div>`;
+  }
+
   /** Settings → Overview → Doorbell. */
   _bellSection(s, opt) {
     const states = this._hass?.states || {};
@@ -3595,6 +3645,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="row"><span class="lbl">Camera</span><select name="sc_bell_camera">${opt([["", "— none —"], ...cams.map((id) => [id, name(id)])], s.bell_camera)}</select></div>
         ${s.bell_camera ? `<div class="row"><span class="lbl">While loading</span><select name="sc_bell_still">${opt([["", `Automatic${this._bellStill(true) ? ` (${name(this._bellStill(true))})` : ""}`], ...Object.keys(states).filter((id) => id.startsWith("image.") || id.startsWith("camera.")).sort((a, b) => name(a).localeCompare(name(b))).map((id) => [id, `${name(id)} · ${id}`])], s.bell_still)}</select></div>` : ""}
       </div>
+      ${s.bell_entity ? `<div class="row"><label class="tog"><input type="checkbox" name="sc_bell_sound" ${s.bell_sound ? "checked" : ""}><span></span>Ding-dong sound</label><span class="grow"></span><button type="button" class="pill" data-a="bell-test"><ha-icon icon="mdi:volume-high"></ha-icon>Test</button></div>
+        <div class="hint">Every screen showing the card plays it once when the doorbell starts ringing. Browsers only allow sound after the screen was touched once; in Fully Kiosk you can also turn on <i>Web content → Autoplay audio</i>.</div>` : ""}
+      ${s.bell_entity ? this._bellActions(s, states, name) : ""}
       ${s.bell_camera ? `<div class="hint">Shown until the live picture plays. Automatic = the last picture of the camera's device (e.g. its snapshot or last event image), otherwise the camera's current still.</div>` : ""}
       <div class="hint">${s.bell_entity
         ? (isEvent ? "An event entity: the camera shows after each ring for the time picked above." : `While the doorbell's state is “${esc(s.bell_state)}” (it is “${esc(cur)}” right now), the Overview shows the camera live where the doodles are. When it changes back, the doodles return.`)
@@ -3610,7 +3663,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._bellCheck();
     this._render();
     this._renderForm();
-    this._call("settings/save", { settings: { screen } }).catch(() => {});
+    // until the save is stored, a reload must not bring back the old settings
+    const pending = (this._pendingScreen = screen);
+    this._call("settings/save", { settings: { screen } }).catch(() => {}).finally(() => {
+      setTimeout(() => { if (this._pendingScreen === pending) this._pendingScreen = null; }, 1500);
+    });
   }
 
   _lockSection() {
@@ -3810,6 +3867,30 @@ export function doodlePng(doodle, width = 1200) {
 }
 
 /** Paper + all strokes, up to `upto` points in total (for playback), letterboxed into the canvas. */
+/** A two-tone doorbell chime (ding … dong), made with Web Audio: bell-like partials that fade out. */
+export function dingDong(ctx, volume = 0.5) {
+  const out = ctx.createGain();
+  out.gain.value = volume;
+  out.connect(ctx.destination);
+  const strike = (freq, at) => {
+    for (const [mult, amp, len] of [[1, 1, 1.9], [2, 0.25, 1.1], [3, 0.12, 0.7], [4.2, 0.06, 0.4]]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq * mult;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(amp, at + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + len);
+      osc.connect(gain).connect(out);
+      osc.start(at);
+      osc.stop(at + len + 0.05);
+    }
+  };
+  const t = ctx.currentTime + 0.05;
+  strike(659.25, t); // E5: ding
+  strike(523.25, t + 0.6); // C5: dong
+}
+
 /** First element matching sel inside el, looking through shadow roots too. */
 export function deepFind(el, sel, depth = 0) {
   const root = el?.shadowRoot || el;

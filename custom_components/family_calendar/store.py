@@ -125,6 +125,7 @@ class FamilyData:
         self.data: dict[str, Any] = _default()
         self.rev = 0
         self.on_structure_change = None  # set by __init__: reload entities
+        self.on_screen_change = None  # set by __init__: doorbell actions follow the settings
         self.doodles = DoodleFiles(hass)  # files in the media folder: Media → My media → doodles
         self._tokens: dict[str, float] = {}  # parent-lock unlock tokens -> expiry (monotonic)
         self._bad_pins = 0
@@ -635,6 +636,8 @@ class FamilyData:
             self.data["settings"]["doodle_notify"] = {"targets": targets, "url": url if url.startswith("/") else ""}
         if isinstance(raw.get("screen"), dict):
             self.data["settings"]["screen"] = clean_screen(raw["screen"])
+            if self.on_screen_change:
+                self.on_screen_change()
         await self._commit("settings")
         return self.public_settings()
 
