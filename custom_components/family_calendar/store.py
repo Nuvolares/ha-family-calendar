@@ -1,0 +1,776 @@
+"""Family data: members, events, chores, meals and display settings, saved in .storage.
+
+Lists are not stored here: the card uses Home Assistant's own to-do lists.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+import hashlib
+import logging
+import re
+import secrets
+import time
+from typing import Any
+import uuid
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from . import recurrence as rec
+from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
+
+_LOGGER = logging.getLogger(__name__)
+
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+MAX_TEXT = 500
+DOODLE_TYPES = ("pen", "marker", "neon", "rainbow")
+DOODLE_KEEP = 40  # newest doodles kept
+DOODLE_MAX_POINTS = 40000
+
+
+class FamilyError(HomeAssistantError):
+    """Invalid request from the card or a service."""
+
+
+class PinRequired(FamilyError):
+    """The action is protected by the parent PIN and the card is not unlocked."""
+
+
+# Parent lock: what a PIN can protect. "settings" is always protected once a PIN exists.
+LOCK_FEATURES = ("settings", "chores", "chore_undo", "rewards", "redeem", "events", "meals", "doodles")
+LOCK_DEFAULT = ["settings", "chores", "chore_undo", "rewards", "redeem"]
+UNLOCK_MINUTES = 5
+PIN_TRIES = 5
+PIN_WAIT = 30  # seconds after PIN_TRIES wrong PINs
+
+
+def _hash_pin(pin: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 120_000).hex()
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def _text(value: Any, limit: int = MAX_TEXT) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _color(value: Any) -> str | None:
+    value = _text(value, 16)
+    return value if COLOR_RE.match(value) else None
+
+
+def _date(value: Any, field: str) -> str:
+    value = _text(value, 10)
+    if not rec.DATE_RE.match(value):
+        raise FamilyError(f"{field}: expected YYYY-MM-DD")
+    rec.parse_date(value)  # raises on 2026-02-31
+    return value
+
+
+def _when(value: Any, all_day: bool, field: str) -> str:
+    value = _text(value, 25)
+    try:
+        return rec.fmt(rec.parse(value), all_day)
+    except ValueError as err:
+        raise FamilyError(f"{field}: invalid date/time '{value}'") from err
+
+
+def _default() -> dict[str, Any]:
+    return {
+        "members": [],
+        "events": {},
+        "chores": {},
+        "completions": {},
+        # Rewards kids can buy with their stars, and what was redeemed (spent stars).
+        "rewards": {},
+        "redemptions": [],
+        # Per-list settings for HA's to-do lists (own name, icon, hidden).
+        "todo_sources": [],
+        # family_calendar: an HA calendar (e.g. Google) that holds the family events instead of HA.
+        "settings": {"family_calendar": ""},
+        # "Draw a Doodle": drawings as strokes (newest first), so screens can play them back.
+        "doodles": [],
+        "meals": {},
+        # Per-calendar settings for the other HA calendars (Google, CalDAV, ...).
+        # Every calendar shows up automatically; these only override name/color/owner/hidden.
+        "sources": [],
+    }
+
+
+class FamilyData:
+    """In-memory family data with immediate saving and change notifications."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self.data: dict[str, Any] = _default()
+        self.rev = 0
+        self.on_structure_change = None  # set by __init__: reload entities
+        self._tokens: dict[str, float] = {}  # parent-lock unlock tokens -> expiry (monotonic)
+        self._bad_pins = 0
+        self._pin_wait_until = 0.0
+        self._plan: tuple = ()
+
+    async def async_load(self) -> None:
+        stored = await self._store.async_load()
+        if stored:
+            base = _default()
+            base.update(stored)
+            base["settings"] = {**_default()["settings"], **(stored.get("settings") or {})}
+            self.data = base
+        for src in self.sources:  # 0.1.0 stored a single owner
+            if "members" not in src:
+                src["members"] = [src["member"]] if src.get("member") else []
+            src.pop("member", None)
+        self._plan = self.entity_plan()
+
+    def entity_plan(self) -> tuple:
+        """Which entities should exist. When it changes, the entities are rebuilt.
+
+        calendar.family_calendar only while family events live in HA, and a
+        member calendar only for members without a linked calendar of their own.
+        """
+        return (
+            not self.family_calendar,
+            tuple((m["id"], m["name"], not self.linked_calendars(m["id"], include_hidden=True)) for m in self.members),
+        )
+
+    async def _commit(self, kind: str, structure: bool = False) -> None:
+        self.rev += 1
+        await self._store.async_save(self.data)
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED, {"rev": self.rev, "kind": kind})
+        plan = self.entity_plan()
+        if (structure or plan != self._plan) and self.on_structure_change:
+            self.on_structure_change()
+        self._plan = plan
+
+    # ------------------------------------------------------------ members
+
+    @property
+    def members(self) -> list[dict[str, Any]]:
+        return self.data["members"]
+
+    def member(self, member_id: str) -> dict[str, Any] | None:
+        return next((m for m in self.members if m["id"] == member_id), None)
+
+    async def save_member(self, raw: dict[str, Any]) -> dict[str, Any]:
+        name = _text(raw.get("name"), 40)
+        if not name:
+            raise FamilyError("A family member needs a name")
+        member = self.member(raw.get("id") or "")
+        is_new = member is None
+        if is_new:
+            member = {"id": _new_id()}
+            self.members.append(member)
+        renamed = member.get("name") != name
+        member["name"] = name
+        member["color"] = _color(raw.get("color")) or member.get("color") or MEMBER_COLORS[(len(self.members) - 1) % len(MEMBER_COLORS)]
+        member["emoji"] = _text(raw.get("emoji"), 8)
+        person = _text(raw.get("person"), 80)
+        member["person"] = person if person.startswith("person.") else ""
+        birthday = _text(raw.get("birthday"), 10)
+        member["birthday"] = _date(birthday, "birthday") if birthday else ""
+        if isinstance(raw.get("calendars"), list):
+            self._link_member(member["id"], raw["calendars"])
+        await self._commit("members", structure=is_new or renamed)
+        return member
+
+    async def delete_member(self, member_id: str) -> None:
+        if not self.member(member_id):
+            raise FamilyError("Unknown family member")
+        self.data["members"] = [m for m in self.members if m["id"] != member_id]
+        for event in self.data["events"].values():
+            event["members"] = [m for m in event.get("members", []) if m != member_id]
+        for chore in self.data["chores"].values():
+            if chore.get("member") == member_id:
+                chore["member"] = ""
+        for src in self.sources:
+            src["members"] = [m for m in src.get("members", []) if m != member_id]
+        await self._commit("members", structure=True)
+
+    async def reorder_members(self, ids: list[str]) -> None:
+        order = {mid: i for i, mid in enumerate(ids)}
+        self.members.sort(key=lambda m: order.get(m["id"], len(order)))
+        await self._commit("members")
+
+    # ------------------------------------------------------------- events
+
+    def events_between(self, start: datetime, end: datetime, member: str | None = None) -> list[dict[str, Any]]:
+        """Occurrences between two naive local datetimes."""
+        events = list(self.data["events"].values())
+        if member:
+            events = [e for e in events if member in (e.get("members") or [])]
+        return rec.expand_all(events, start, end)
+
+    def _clean_event(self, raw: dict[str, Any], base: dict[str, Any] | None = None) -> dict[str, Any]:
+        event = dict(base or {})
+        title = _text(raw.get("title", event.get("title")), 200)
+        if not title:
+            raise FamilyError("An event needs a title")
+        all_day = bool(raw.get("all_day", event.get("all_day", False)))
+        start = _when(raw.get("start", event.get("start")), all_day, "start")
+        end = _when(raw.get("end") or raw.get("start", event.get("end")), all_day, "end")
+        if rec.parse(end) < rec.parse(start):
+            raise FamilyError("The event ends before it starts")
+        if all_day and end <= start:
+            end = rec.fmt(rec.parse(start) + timedelta(days=1), True)
+        known = {m["id"] for m in self.members}
+        members = [m for m in (raw.get("members", event.get("members")) or []) if m in known]
+        rule = rec.clean_rrule(raw.get("rrule", event.get("rrule")))
+        event.update(
+            {
+                "title": title,
+                "all_day": all_day,
+                "start": start,
+                "end": end,
+                "members": members,
+                "color": _color(raw.get("color", event.get("color"))),
+                "emoji": _text(raw.get("emoji", event.get("emoji")), 8),
+                "location": _text(raw.get("location", event.get("location"))),
+                "notes": _text(raw.get("notes", event.get("notes")), 4000),
+                # links copies of one event kept in several people's calendars
+                "group": re.sub(r"[^a-z0-9]", "", _text(raw.get("group", event.get("group")), 16).lower()),
+                "rrule": rule,
+                "exdates": list(event.get("exdates") or []) if rule else [],
+                "updated": dt_util.utcnow().isoformat(),
+            }
+        )
+        if rule and rec.build_rule(event) is None:
+            raise FamilyError(f"Invalid repeat rule '{rule}'")
+        return event
+
+    def _event(self, event_id: str) -> dict[str, Any]:
+        event = self.data["events"].get(event_id)
+        if not event:
+            raise FamilyError("Unknown event")
+        return event
+
+    async def create_event(self, raw: dict[str, Any]) -> dict[str, Any]:
+        event = self._clean_event(raw)
+        event["id"] = _new_id()
+        event["created"] = event["updated"]
+        self.data["events"][event["id"]] = event
+        await self._commit("events")
+        return event
+
+    async def create_events(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Several events at once (the same event on several selected days)."""
+        created = []
+        for raw in items[:62]:
+            event = self._clean_event(raw)
+            event["id"] = _new_id()
+            event["created"] = event["updated"]
+            created.append(event)
+        for event in created:
+            self.data["events"][event["id"]] = event
+        await self._commit("events")
+        return created
+
+    async def update_event(self, event_id: str, raw: dict[str, Any], occurrence: str | None = None, scope: str = "all") -> dict[str, Any]:
+        """Change an event. For a repeating one: scope 'this', 'future' or 'all'."""
+        series = self._event(event_id)
+        if not series.get("rrule") or not occurrence:
+            updated = self._clean_event(raw, series)
+            self.data["events"][event_id] = updated
+            await self._commit("events")
+            return updated
+
+        if scope == "this":
+            single = dict(raw)
+            single["rrule"] = None
+            new = self._clean_event(single, {k: v for k, v in series.items() if k not in ("id", "rrule", "exdates")})
+            new["id"] = _new_id()
+            new["created"] = new["updated"]
+            series.setdefault("exdates", []).append(occurrence)
+            self.data["events"][new["id"]] = new
+            await self._commit("events")
+            return new
+
+        if scope == "future" and occurrence != series["start"]:
+            new = self._clean_event(raw, {k: v for k, v in series.items() if k not in ("id", "exdates")})
+            new["id"] = _new_id()
+            new["created"] = new["updated"]
+            series["rrule"] = rec.until_before(series["rrule"], occurrence)
+            self.data["events"][new["id"]] = new
+            await self._commit("events")
+            return new
+
+        # 'all' (or 'future' from the first occurrence): move the series by the same offset.
+        all_day = bool(raw.get("all_day", series.get("all_day")))
+        shift = rec.parse(raw.get("start") or occurrence) - rec.parse(occurrence)
+        length = rec.parse(raw.get("end") or raw.get("start") or occurrence) - rec.parse(raw.get("start") or occurrence)
+        new_start = rec.parse(series["start"]) + shift
+        changes = dict(raw)
+        changes["start"] = rec.fmt(new_start, all_day)
+        changes["end"] = rec.fmt(new_start + length, all_day)
+        updated = self._clean_event(changes, series)
+        if shift:
+            updated["exdates"] = []
+        self.data["events"][event_id] = updated
+        await self._commit("events")
+        return updated
+
+    async def delete_event(self, event_id: str, occurrence: str | None = None, scope: str = "all") -> None:
+        series = self._event(event_id)
+        if series.get("rrule") and occurrence and scope == "this":
+            series.setdefault("exdates", []).append(occurrence)
+        elif series.get("rrule") and occurrence and scope == "future" and occurrence != series["start"]:
+            series["rrule"] = rec.until_before(series["rrule"], occurrence)
+        else:
+            del self.data["events"][event_id]
+        await self._commit("events")
+
+    # ------------------------------------------------------------- chores
+
+    async def save_chore(self, raw: dict[str, Any]) -> dict[str, Any]:
+        title = _text(raw.get("title"), 120)
+        if not title:
+            raise FamilyError("A chore needs a name")
+        chore = self.data["chores"].get(raw.get("id") or "")
+        if chore is None:
+            chore = {"id": _new_id(), "since": dt_util.now().date().isoformat()}
+            self.data["chores"][chore["id"]] = chore
+        repeat_raw = raw.get("repeat") or {}
+        kind = repeat_raw.get("type") if repeat_raw.get("type") in ("daily", "weekdays", "weekly", "once") else "daily"
+        repeat: dict[str, Any] = {"type": kind}
+        if kind == "weekly":
+            repeat["days"] = sorted({int(d) for d in repeat_raw.get("days") or [] if str(d).isdigit() and 0 <= int(d) <= 6}) or [0]
+        if kind == "once":
+            repeat["date"] = _date(repeat_raw.get("date") or dt_util.now().date().isoformat(), "date")
+        member = raw.get("member") or ""
+        chore.update(
+            {
+                "title": title,
+                "emoji": _text(raw.get("emoji"), 8),
+                "member": member if self.member(member) else "",
+                "repeat": repeat,
+                "stars": max(0, min(10, int(raw.get("stars") or 1))),
+                "time": raw.get("time") if raw.get("time") in ("morning", "afternoon", "evening") else "",
+            }
+        )
+        await self._commit("chores")
+        return chore
+
+    async def delete_chore(self, chore_id: str) -> None:
+        if self.data["chores"].pop(chore_id, None) is None:
+            raise FamilyError("Unknown chore")
+        for day in self.data["completions"].values():
+            day.pop(chore_id, None)
+        await self._commit("chores")
+
+    async def toggle_chore(self, chore_id: str, day: str, by: str | None = None, done: bool | None = None) -> bool:
+        chore = self.data["chores"].get(chore_id)
+        if not chore:
+            raise FamilyError("Unknown chore")
+        day = _date(day, "date")
+        completions = self.data["completions"].setdefault(day, {})
+        now_done = (chore_id not in completions) if done is None else done
+        if now_done:
+            completions[chore_id] = chore.get("member") or (by if by and self.member(by) else "")
+        else:
+            completions.pop(chore_id, None)
+            if not completions:
+                self.data["completions"].pop(day, None)
+        await self._commit("chores")
+        return now_done
+
+    def chores_on(self, day: date) -> list[dict[str, Any]]:
+        return [c for c in self.data["chores"].values() if rec.chore_due(c, day)]
+
+    def chore_summary(self, member_id: str, day: date) -> dict[str, Any]:
+        """Chores of one member (own chores only) for a day, plus their stars."""
+        key = day.isoformat()
+        done_today = self.data["completions"].get(key, {})
+        mine = [c for c in self.chores_on(day) if c.get("member") == member_id]
+        done = [c for c in mine if c["id"] in done_today]
+        week_start = day - timedelta(days=day.weekday())
+        earned = self.stars(member_id)
+        return {
+            "total": len(mine),
+            "done": len(done),
+            "left": [c["title"] for c in mine if c["id"] not in done_today],
+            "open": [{"title": c["title"], "emoji": c.get("emoji") or ""} for c in mine if c["id"] not in done_today],
+            "stars_week": self.stars(member_id, week_start, day),
+            "stars_total": earned,
+            "stars_balance": earned - self.stars_spent(member_id),
+        }
+
+    def stars_spent(self, member_id: str) -> int:
+        return sum(int(r.get("stars") or 0) for r in self.data["redemptions"] if r.get("member") == member_id)
+
+    # ------------------------------------------------------------ rewards
+
+    async def save_reward(self, raw: dict[str, Any]) -> dict[str, Any]:
+        title = _text(raw.get("title"), 80)
+        if not title:
+            raise FamilyError("A reward needs a name")
+        reward = self.data["rewards"].get(raw.get("id") or "")
+        if reward is None:
+            reward = {"id": _new_id()}
+            self.data["rewards"][reward["id"]] = reward
+        try:
+            stars = max(1, min(1000, int(raw.get("stars") or 10)))
+        except (TypeError, ValueError):
+            stars = 10
+        reward.update(
+            {
+                "title": title,
+                "emoji": _text(raw.get("emoji"), 8),
+                "stars": stars,
+                # empty = for everyone
+                "members": [m for m in dict.fromkeys(raw.get("members") or []) if self.member(m)],
+            }
+        )
+        await self._commit("rewards")
+        return reward
+
+    async def delete_reward(self, reward_id: str) -> None:
+        if self.data["rewards"].pop(reward_id, None) is None:
+            raise FamilyError("Unknown reward")
+        await self._commit("rewards")
+
+    async def redeem_reward(self, reward_id: str, member_id: str) -> dict[str, Any]:
+        """Spend a member's stars on a reward."""
+        reward = self.data["rewards"].get(reward_id)
+        if not reward:
+            raise FamilyError("Unknown reward")
+        member = self.member(member_id)
+        if not member:
+            raise FamilyError("Unknown family member")
+        if reward.get("members") and member_id not in reward["members"]:
+            raise FamilyError(f"This reward is not for {member['name']}")
+        balance = self.stars(member_id) - self.stars_spent(member_id)
+        if balance < reward["stars"]:
+            raise FamilyError(f"{member['name']} needs {reward['stars'] - balance} more stars")
+        entry = {
+            "id": _new_id(),
+            "reward": reward_id,
+            "title": reward["title"],
+            "emoji": reward.get("emoji") or "",
+            "member": member_id,
+            "stars": reward["stars"],
+            "date": dt_util.now().isoformat(timespec="seconds"),
+        }
+        self.data["redemptions"] = [entry, *self.data["redemptions"]][:500]
+        await self._commit("rewards")
+        self.hass.bus.async_fire(f"{DOMAIN}_reward", {"member": member["name"], "reward": reward["title"], "stars": reward["stars"]})
+        return entry
+
+    async def undo_redemption(self, redemption_id: str) -> None:
+        before = len(self.data["redemptions"])
+        self.data["redemptions"] = [r for r in self.data["redemptions"] if r["id"] != redemption_id]
+        if len(self.data["redemptions"]) == before:
+            raise FamilyError("Unknown redemption")
+        await self._commit("rewards")
+
+    def stars(self, member_id: str, start: date | None = None, end: date | None = None) -> int:
+        total = 0
+        for key, done in self.data["completions"].items():
+            if start and key < start.isoformat():
+                continue
+            if end and key > end.isoformat():
+                continue
+            for chore_id, who in done.items():
+                chore = self.data["chores"].get(chore_id)
+                if chore and who == member_id:
+                    total += int(chore.get("stars") or 1)
+        return total
+
+    # ----------------------------------------------------------- settings
+
+    @property
+    def family_calendar(self) -> str:
+        return self.data["settings"].get("family_calendar") or ""
+
+    # --------------------------------------------------------- parent lock
+
+    @property
+    def pin_set(self) -> bool:
+        return bool(self.data["settings"].get("pin"))
+
+    @property
+    def locked_features(self) -> list[str]:
+        if not self.pin_set:
+            return []
+        chosen = [f for f in self.data["settings"].get("locked", LOCK_DEFAULT) if f in LOCK_FEATURES]
+        return sorted({"settings", *chosen}, key=LOCK_FEATURES.index)
+
+    def public_settings(self) -> dict[str, Any]:
+        """Settings for the card, without the PIN hash."""
+        return {
+            "family_calendar": self.family_calendar,
+            "pin_set": self.pin_set,
+            "locked": self.locked_features,
+            "unlock_minutes": UNLOCK_MINUTES,
+        }
+
+    def is_unlocked(self, token: str | None) -> bool:
+        now = time.monotonic()
+        self._tokens = {t: exp for t, exp in self._tokens.items() if exp > now}
+        return bool(token) and token in self._tokens
+
+    def check_lock(self, feature: str | None, token: str | None) -> None:
+        if feature and feature in self.locked_features and not self.is_unlocked(token):
+            raise PinRequired("This is protected by the parent PIN")
+
+    def unlock(self, pin: str) -> dict[str, Any]:
+        """Check the PIN and hand out a short-lived unlock token."""
+        if not self.pin_set:
+            raise FamilyError("No parent PIN is set")
+        now = time.monotonic()
+        if now < self._pin_wait_until:
+            raise FamilyError(f"Too many wrong PINs. Try again in {int(self._pin_wait_until - now) + 1} s")
+        stored = self.data["settings"]["pin"]
+        if not secrets.compare_digest(_hash_pin(str(pin or ""), stored["salt"]), stored["hash"]):
+            self._bad_pins += 1
+            if self._bad_pins >= PIN_TRIES:
+                self._bad_pins = 0
+                self._pin_wait_until = now + PIN_WAIT
+                raise FamilyError(f"Wrong PIN. Too many tries, wait {PIN_WAIT} seconds")
+            raise FamilyError("Wrong PIN")
+        self._bad_pins = 0
+        token = secrets.token_urlsafe(24)
+        self._tokens[token] = now + UNLOCK_MINUTES * 60
+        return {"token": token, "seconds": UNLOCK_MINUTES * 60}
+
+    def lock(self, token: str | None) -> None:
+        self._tokens.pop(token or "", None)
+
+    async def set_pin(self, raw: dict[str, Any], token: str | None) -> dict[str, Any]:
+        """Set, change or remove the PIN and choose what it protects (needs an unlock when a PIN exists)."""
+        if self.pin_set and not self.is_unlocked(token):
+            raise PinRequired("Enter the current parent PIN first")
+        settings = self.data["settings"]
+        if "pin" in raw:
+            pin = str(raw.get("pin") or "")
+            if not pin:
+                settings["pin"] = None
+                self._tokens.clear()
+            elif not pin.isdigit() or not 4 <= len(pin) <= 8:
+                raise FamilyError("The PIN must be 4 to 8 digits")
+            else:
+                salt = secrets.token_hex(16)
+                settings["pin"] = {"salt": salt, "hash": _hash_pin(pin, salt)}
+        if isinstance(raw.get("locked"), list):
+            settings["locked"] = [f for f in raw["locked"] if f in LOCK_FEATURES]
+        await self._commit("settings")
+        return self.public_settings()
+
+    async def reset_pin(self) -> None:
+        """Remove the PIN (admin service, for a forgotten PIN)."""
+        self.data["settings"]["pin"] = None
+        self._tokens.clear()
+        await self._commit("settings")
+
+    async def save_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
+        if "family_calendar" in raw:
+            entity = _text(raw.get("family_calendar"), 120)
+            if entity and (not entity.startswith("calendar.") or entity.startswith("calendar.family_calendar")):
+                raise FamilyError("Pick another calendar entity for the family events")
+            self.data["settings"]["family_calendar"] = entity
+        await self._commit("settings")
+        return self.public_settings()
+
+    def export_events(self) -> list[dict[str, Any]]:
+        """All stored family events (series, not occurrences), for moving them elsewhere."""
+        return list(self.data["events"].values())
+
+    # ------------------------------------------------------------ doodles
+
+    async def save_doodle(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Store a doodle: strokes of normalized points (0..1), played back by the card."""
+        strokes_in = raw.get("strokes")
+        if not isinstance(strokes_in, list) or not strokes_in:
+            raise FamilyError("The doodle is empty")
+        strokes, total = [], 0
+        for st in strokes_in[:2000]:
+            if not isinstance(st, dict):
+                continue
+            pts = []
+            for pt in (st.get("p") or [])[:5000]:
+                try:
+                    x, y = float(pt[0]), float(pt[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                pts.append([round(min(1.0, max(0.0, x)), 4), round(min(1.0, max(0.0, y)), 4)])
+            if not pts:
+                continue
+            total += len(pts)
+            if total > DOODLE_MAX_POINTS:
+                raise FamilyError("This doodle is too big to save")
+            kind = st.get("t") if st.get("t") in DOODLE_TYPES else "pen"
+            try:
+                width = min(0.08, max(0.001, float(st.get("w") or 0.008)))
+            except (TypeError, ValueError):
+                width = 0.008
+            strokes.append({"t": kind, "c": _color(st.get("c")) or "#222222", "w": round(width, 4), "p": pts})
+        if not strokes:
+            raise FamilyError("The doodle is empty")
+        try:
+            aspect = min(4.0, max(0.25, float(raw.get("aspect") or 1.333)))
+        except (TypeError, ValueError):
+            aspect = 1.333
+        by = raw.get("by") or ""
+        doodle = {
+            "id": _new_id(),
+            "created": dt_util.now().isoformat(timespec="seconds"),
+            "by": by if self.member(by) else "",
+            "bg": _color(raw.get("bg")) or "#ffffff",
+            "aspect": round(aspect, 4),
+            "strokes": strokes,
+        }
+        self.data["doodles"] = [doodle, *self.data["doodles"]][:DOODLE_KEEP]
+        await self._commit("doodles")
+        self.hass.bus.async_fire(f"{DOMAIN}_doodle", {"id": doodle["id"], "by": doodle["by"]})
+        return {"id": doodle["id"], "created": doodle["created"]}
+
+    def get_doodle(self, doodle_id: str) -> dict[str, Any]:
+        found = next((d for d in self.data["doodles"] if d["id"] == doodle_id), None)
+        if not found:
+            raise FamilyError("Unknown doodle")
+        return found
+
+    async def delete_doodle(self, doodle_id: str) -> None:
+        self.get_doodle(doodle_id)
+        self.data["doodles"] = [d for d in self.data["doodles"] if d["id"] != doodle_id]
+        await self._commit("doodles")
+
+    # -------------------------------------------------------------- lists
+
+    @property
+    def todo_sources(self) -> list[dict[str, Any]]:
+        return self.data["todo_sources"]
+
+    async def save_todo(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Family settings for a Home Assistant to-do list: own name, icon, hidden."""
+        entity = _text(raw.get("entity"), 120)
+        if not entity.startswith("todo."):
+            raise FamilyError("Pick a to-do list entity")
+        src = next((s for s in self.todo_sources if s["entity"] == entity), None)
+        if src is None:
+            src = {"entity": entity}
+            self.todo_sources.append(src)
+        src.update(
+            {
+                "name": _text(raw.get("name"), 60),
+                "icon": _text(raw.get("icon"), 60),
+                "hidden": bool(raw.get("hidden")),
+            }
+        )
+        await self._commit("lists")
+        return src
+
+    async def delete_todo(self, entity: str) -> None:
+        self.data["todo_sources"] = [s for s in self.todo_sources if s["entity"] != entity]
+        await self._commit("lists")
+
+    # ------------------------------------------------------------ sources
+
+    @property
+    def sources(self) -> list[dict[str, Any]]:
+        return self.data["sources"]
+
+    async def save_source(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Family settings for another HA calendar: own name, color, owner, hidden."""
+        entity = _text(raw.get("entity"), 120)
+        if not entity.startswith("calendar.") or entity.startswith("calendar.family_calendar"):
+            raise FamilyError("Pick a calendar entity (not one of Family Calendar's own)")
+        src = next((s for s in self.sources if s["entity"] == entity), None)
+        if src is None:
+            src = {"entity": entity}
+            self.sources.append(src)
+        members = raw.get("members")
+        if members is None:
+            members = [raw["member"]] if raw.get("member") else []
+        src.update(
+            {
+                "name": _text(raw.get("name"), 60),
+                # empty color = automatic (the first family member's color)
+                "color": _color(raw.get("color")) or "",
+                "members": [m for m in dict.fromkeys(members) if self.member(m)],
+                "emoji": _text(raw.get("emoji"), 8),
+                "hidden": bool(raw.get("hidden")),
+                # calendars not linked to anyone only appear when switched on
+                "show": bool(raw.get("show", src.get("show", False))),
+            }
+        )
+        src.pop("member", None)
+        await self._commit("sources")
+        return src
+
+    async def set_member_calendars(self, member_id: str, entities: list[str]) -> None:
+        """Link a family member to exactly these other HA calendars."""
+        if not self.member(member_id):
+            raise FamilyError("Unknown family member")
+        self._link_member(member_id, entities)
+        await self._commit("sources")
+
+    def _link_member(self, member_id: str, entities: list[str]) -> None:
+        wanted = {e for e in entities if str(e).startswith("calendar.") and not str(e).startswith("calendar.family_calendar")}
+        for src in self.sources:
+            mine = member_id in src.get("members", [])
+            if src["entity"] in wanted and not mine:
+                src.setdefault("members", []).append(member_id)
+            elif src["entity"] not in wanted and mine:
+                src["members"].remove(member_id)
+        known = {s["entity"] for s in self.sources}
+        for entity in sorted(wanted - known):
+            self.sources.append({"entity": entity, "name": "", "color": "", "members": [member_id], "emoji": "", "hidden": False})
+
+    def linked_calendars(self, member_id: str, include_hidden: bool = True) -> list[str]:
+        """Other HA calendars that belong to a family member (always used as theirs; hiding doesn't apply)."""
+        return [s["entity"] for s in self.sources if member_id in s.get("members", []) and (include_hidden or not s.get("hidden"))]
+
+    async def delete_source(self, entity: str) -> None:
+        self.data["sources"] = [s for s in self.sources if s["entity"] != entity]
+        await self._commit("sources")
+
+    # -------------------------------------------------------------- meals
+
+    async def set_meal(self, day: str, slot: str, text: str) -> None:
+        day = _date(day, "date")
+        slot = _text(slot, 30).lower()
+        if not slot:
+            raise FamilyError("Missing meal slot")
+        meals = self.data["meals"].setdefault(day, {})
+        text = _text(text, 200)
+        if text:
+            meals[slot] = text
+        else:
+            meals.pop(slot, None)
+            if not meals:
+                self.data["meals"].pop(day, None)
+        await self._commit("meals")
+
+    # ------------------------------------------------------------ the card
+
+    def snapshot(self, start: str, end: str) -> dict[str, Any]:
+        """Everything the card needs for a date range (start inclusive, end exclusive)."""
+        start_d = rec.parse_date(_date(start, "start"))
+        end_d = rec.parse_date(_date(end, "end"))
+        if end_d <= start_d or (end_d - start_d).days > 800:
+            raise FamilyError("Invalid date range")
+        today = dt_util.now().date()
+        rng_s, rng_e = datetime.combine(start_d, datetime.min.time()), datetime.combine(end_d, datetime.min.time())
+        return {
+            "rev": self.rev,
+            "today": today.isoformat(),
+            "members": [{**m, "today": self.chore_summary(m["id"], today)} for m in self.members],
+            "rewards": list(self.data["rewards"].values()),
+            "redemptions": self.data["redemptions"][:30],
+            "events": self.events_between(rng_s, rng_e),
+            "chores": list(self.data["chores"].values()),
+            "completions": {k: v for k, v in self.data["completions"].items() if start <= k < end},
+            "todo_sources": self.todo_sources,
+            "settings": self.public_settings(),
+            # Doodles without their strokes; the card loads those with doodle/get.
+            "doodles": [{k: d[k] for k in ("id", "created", "by", "bg", "aspect")} for d in self.data["doodles"]],
+            "meals": {k: v for k, v in self.data["meals"].items() if start <= k < end},
+            "sources": self.sources,
+        }

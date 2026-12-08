@@ -1,0 +1,9 @@
+{
+  "name": "family-calendar-card",
+  "version": "0.10.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --check custom_components/family_calendar/frontend/family-calendar-card.js && node --test"
+  }
+}

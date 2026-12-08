@@ -1,0 +1,14 @@
+{
+  "domain": "family_calendar",
+  "name": "Family Calendar",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "websocket_api"],
+  "documentation": "https://github.com/Nuvolares/ha-family-calendar",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Nuvolares/ha-family-calendar/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.10.1"
+}

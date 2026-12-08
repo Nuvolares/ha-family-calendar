@@ -1,0 +1,79 @@
+"""Family Calendar: a family calendar, chore chart and meal plan; lists use HA's to-do lists.
+
+All data stays in Home Assistant (.storage/family_calendar). The integration
+serves its own dashboard card (custom:family-calendar-card) and exposes:
+  calendar.family_calendar            every event
+  calendar.family_calendar_<member>   one per family member
+  sensor.family_calendar_<member>_chores   chores left today + stars
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.core import ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.typing import ConfigType
+
+from .const import DOMAIN, FRONTEND_FILE, FRONTEND_URL, PLATFORMS, VERSION
+from .store import FamilyData
+from .websocket import async_register_websocket
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+type FamilyConfigEntry = ConfigEntry[FamilyData]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Serve the card and register the websocket API (once per HA start)."""
+    path = Path(__file__).parent / "frontend" / FRONTEND_FILE
+    await hass.http.async_register_static_paths([StaticPathConfig(FRONTEND_URL, str(path), False)])
+    add_extra_js_url(hass, f"{FRONTEND_URL}?v={VERSION}")
+    async_register_websocket(hass)
+
+    async def _reset_pin(call: ServiceCall) -> None:
+        data = hass.data.get(DOMAIN)
+        if data is None:
+            raise HomeAssistantError("Family Calendar is not set up")
+        await data.reset_pin()
+
+    # For a forgotten parent PIN; only HA admins can run it.
+    async_register_admin_service(hass, DOMAIN, "reset_pin", _reset_pin)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bool:
+    """Load the family data and create the entities."""
+    data = FamilyData(hass)
+    await data.async_load()
+
+    def _reload() -> None:
+        # Members were added, removed or renamed: rebuild the entities.
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    data.on_structure_change = _reload
+
+    # Up to 0.2.0 the integration made its own to-do lists; the card now uses
+    # Home Assistant's lists, so remove those old entities.
+    registry = er.async_get(hass)
+    for reg_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if reg_entry.domain == "todo":
+            registry.async_remove(reg_entry.entity_id)
+    entry.runtime_data = data
+    hass.data[DOMAIN] = data
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bool:
+    """Unload the entities; the data stays on disk."""
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        hass.data.pop(DOMAIN, None)
+    return unloaded

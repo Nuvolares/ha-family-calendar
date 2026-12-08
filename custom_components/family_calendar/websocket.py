@@ -1,0 +1,173 @@
+"""Websocket API used by the card.
+
+  family_calendar/fetch      {start, end}        -> everything for that date range
+  family_calendar/subscribe  {}                  -> {rev, kind} whenever data changes
+  family_calendar/action     {action, data}      -> changes (see ACTIONS)
+
+Any signed-in user may use it (kids included), like the shopping list.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+from .const import DOMAIN, SIGNAL_UPDATED, VERSION
+from .store import FamilyData, FamilyError, PinRequired
+
+# Which parent-lock feature protects which action.
+ACTION_LOCK = {
+    "member/save": "settings",
+    "member/delete": "settings",
+    "member/reorder": "settings",
+    "member/calendars": "settings",
+    "source/save": "settings",
+    "source/delete": "settings",
+    "settings/save": "settings",
+    "todo/save": "settings",
+    "todo/delete": "settings",
+    "chore/save": "chores",
+    "chore/delete": "chores",
+    "reward/save": "rewards",
+    "reward/delete": "rewards",
+    "reward/undo": "rewards",
+    "reward/redeem": "redeem",
+    "event/create": "events",
+    "event/update": "events",
+    "event/delete": "events",
+    "meal/set": "meals",
+    "doodle/delete": "doodles",
+}
+
+
+@callback
+def async_register_websocket(hass: HomeAssistant) -> None:
+    websocket_api.async_register_command(hass, ws_fetch)
+    websocket_api.async_register_command(hass, ws_subscribe)
+    websocket_api.async_register_command(hass, ws_action)
+
+
+def _data(hass: HomeAssistant, connection, msg) -> FamilyData | None:
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_loaded", "Family Calendar is not set up. Add the integration first.")
+    return data
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "family_calendar/fetch", vol.Required("start"): str, vol.Required("end"): str}
+)
+@callback
+def ws_fetch(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    if (data := _data(hass, connection, msg)) is None:
+        return
+    try:
+        result = data.snapshot(msg["start"], msg["end"])
+    except FamilyError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    result["version"] = VERSION
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "family_calendar/subscribe"})
+@callback
+def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    @callback
+    def forward(change: dict[str, Any]) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], change))
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATED, forward)
+    connection.send_result(msg["id"])
+
+
+async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
+    scope = p.get("scope") if p.get("scope") in ("this", "future", "all") else "all"
+    token = p.get("unlock")
+    feature = ACTION_LOCK.get(action)
+    if action == "chore/toggle" and p.get("done") is False:
+        feature = "chore_undo"
+    data.check_lock(feature, token)
+    match action:
+        case "pin/unlock":
+            return data.unlock(p.get("pin", ""))
+        case "pin/lock":
+            return data.lock(token)
+        case "pin/check":
+            return {"unlocked": data.is_unlocked(token)}
+        case "pin/set":
+            return await data.set_pin(p, token)
+        case "member/save":
+            return await data.save_member(p.get("member") or {})
+        case "member/delete":
+            return await data.delete_member(p.get("id", ""))
+        case "member/reorder":
+            return await data.reorder_members(list(p.get("ids") or []))
+        case "event/create":
+            if isinstance(p.get("events"), list):
+                return await data.create_events(p["events"])
+            return await data.create_event(p.get("event") or {})
+        case "event/update":
+            return await data.update_event(p.get("id", ""), p.get("event") or {}, p.get("occurrence"), scope)
+        case "event/delete":
+            return await data.delete_event(p.get("id", ""), p.get("occurrence"), scope)
+        case "chore/save":
+            return await data.save_chore(p.get("chore") or {})
+        case "chore/delete":
+            return await data.delete_chore(p.get("id", ""))
+        case "chore/toggle":
+            return await data.toggle_chore(p.get("id", ""), p.get("date", ""), p.get("by"), p.get("done"))
+        case "settings/save":
+            return await data.save_settings(p.get("settings") or {})
+        case "events/export":
+            return data.export_events()
+        case "reward/save":
+            return await data.save_reward(p.get("reward") or {})
+        case "reward/delete":
+            return await data.delete_reward(p.get("id", ""))
+        case "reward/redeem":
+            return await data.redeem_reward(p.get("id", ""), p.get("member", ""))
+        case "reward/undo":
+            return await data.undo_redemption(p.get("id", ""))
+        case "doodle/save":
+            return await data.save_doodle(p.get("doodle") or {})
+        case "doodle/get":
+            return data.get_doodle(p.get("id", ""))
+        case "doodle/delete":
+            return await data.delete_doodle(p.get("id", ""))
+        case "todo/save":
+            return await data.save_todo(p.get("list") or {})
+        case "todo/delete":
+            return await data.delete_todo(p.get("entity", ""))
+        case "source/save":
+            return await data.save_source(p.get("source") or {})
+        case "member/calendars":
+            return await data.set_member_calendars(p.get("id", ""), list(p.get("entities") or []))
+        case "source/delete":
+            return await data.delete_source(p.get("entity", ""))
+        case "meal/set":
+            return await data.set_meal(p.get("date", ""), p.get("slot", ""), p.get("text", ""))
+    raise FamilyError(f"Unknown action '{action}'")
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "family_calendar/action", vol.Required("action"): str, vol.Optional("data", default={}): dict}
+)
+@websocket_api.async_response
+async def ws_action(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    if (data := _data(hass, connection, msg)) is None:
+        return
+    try:
+        result = await _run(data, msg["action"], msg["data"])
+    except PinRequired as err:
+        connection.send_error(msg["id"], "locked", str(err))
+        return
+    except (FamilyError, ValueError, TypeError, KeyError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], {"result": result, "rev": data.rev})

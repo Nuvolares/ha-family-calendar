@@ -1,0 +1,115 @@
+# Changelog
+
+## 0.10.1 – 2026-12-07
+
+- Day view: in a person's column, their events use only that person's color (no split stripes).
+
+## 0.10.0 – 2026-12-07
+
+- **Everything is saved in Family** (with the "👪 Who" line). People who have their own calendar ticked in their settings get a **full copy** there, kept in sync (edit, remove from Who, delete).
+- **No calendar section in the event editor any more.** "Who" starts with a **Family** pill (selected by default): picking people turns it off, removing the last person turns it back on, tapping Family clears the picks.
+- The editor shows which personal calendars get a copy, and warns when a person's calendar is read-only in Home Assistant.
+
+## 0.9.0 – 2026-12-07
+
+- **No calendars added automatically any more.** Only these appear: the Family calendar, the calendars linked to family members, and other calendars you switch on yourself (Settings → Other calendars → eye).
+- **Family members' calendars work behind the scenes:** they are never shown as calendars of their own (no chips, not in the view menu). Their events show as that person's (color, pill filter, Day column) and that person's copies are saved there.
+- People without an own calendar: their events are saved once in Family with the "👪 Who" line (no extra copy).
+- Settings → Calendars is split into "Family members' calendars" and "Other calendars".
+
+## 0.8.2 – 2026-12-07
+
+- Fix: events for people whose own calendar was **hidden** in Settings went to Family. Hiding a calendar now only affects the view: it's still used to save that person's copy, its copies are recognised (no duplicates on edit), and family events made by the card still show from it (its other events stay hidden).
+- The editor now names the exact reason when a person's copy goes to Family: no calendar linked, or the calendar is read-only in Home Assistant (with where to allow read/write for Google).
+
+## 0.8.1 – 2026-12-07
+
+- Hiding a person with their pill also removes their color from shared events: the stripes (and single colors) only use the people currently shown.
+
+## 0.8.0 – 2026-12-07
+
+- **One event, a copy in each person's calendar:** an event for several people is saved in every picked person's own (linked) calendar, e.g. Alex's and Mia's Google calendars. People without an own calendar share one copy in Family. The copies are linked (a `(#…)` tag on the "👪 Who" line) and show as one striped event in the card.
+- **Copies stay in sync:** editing changes every copy; taking a person off removes their copy from their calendar; adding a person creates one; deleting removes all copies (also "only this" / "this and following").
+- Tapping one calendar in the editor saves only there ("Back to automatic" returns to copies).
+- The editor warns when a picked person has no own calendar linked (their copy then goes to Family).
+
+## 0.7.1 – 2026-12-07
+
+- New events no longer default to the Family calendar: the calendar follows **Who** (a person's own calendar, or one all picked people share; otherwise Family). Tapping a calendar still overrides it.
+- Editing an event no longer shows a calendar section: an event stays in its calendar.
+
+## 0.7.0 – 2026-12-07
+
+- **Edit events in Google calendars:** HA's Google Calendar can only add and delete events, so Edit was missing. Now Edit works there too: saving adds the changed event and then removes the old one (also "only this" / "this and following" for repeating events).
+- **Several people = several colors:** an event for more than one person is split into equal color stripes, one per person (calendar, chips, dots, schedule, details). Google events tagged with "Who" use the people's colors too.
+- **Phones:** dialogs stay above the on-screen keyboard and scroll the field you type in into view; the keyboard no longer pops up by itself when a form opens; fields use 16px text so phones don't zoom in.
+- **Doodles + Panel app:** the drawing board is marked `data-panel-noswipe` and keeps touch events to itself, so drawing never swipes to another view.
+
+## 0.6.3 – 2026-12-07
+
+- Removed "Select days" (and dragging across days) for creating events on several days. Multi-day events are still made with the start and end date in the event editor.
+
+## 0.6.2 – 2026-12-07
+
+- Fix: today's column in Week and Day had no hour lines (its highlight replaced them).
+
+## 0.6.1 – 2026-12-07
+
+- Slimmer family pills: smaller picture, the open chores' emojis right after the name, name and "x of y chores left" centered next to the picture.
+
+## 0.6.0 – 2026-12-07
+
+- **Parent lock:** a PIN (4–8 digits) protects Settings (always) and, as chosen, chores, un-checking chores, rewards, redeeming, events, meals and deleting doodles. Number pad; unlocked for 5 minutes or until **Lock**. Checked by the integration (salted hash, wait after 5 wrong tries). Admin action `family_calendar.reset_pin` for a forgotten PIN.
+- **Calendar look:** a bit more modern again: one soft rounded panel, a thicker divider under the day headers, bolder dates, today's column/cell highlighted, rounder events with a light shadow.
+
+## 0.5.1 – 2026-12-07
+
+- **Pills fill up:** each family pill is now a progress bar that fills with the person's color as their chores get done (no ring around the photo).
+- **Family pill:** a full pill named "Family" like the others; it fills with today's "Anyone" chores and still shows/hides shared events.
+- **Today / Tomorrow / Chores column removed** for good (also when `side_panel` was set), so the calendar is wider.
+- **Minimal, cleaner calendar:** no tinted boxes or column cards; thin quiet lines that run up through the day headers; soft pastel events with normal text; today marked by its date circle only; calmer theme header.
+
+## 0.5.0 – 2026-12-07
+
+- **New look for Week and Day:** rounded day columns that run from the day header down (today tinted), softer hour lines, times like "8 am" / "6:30 pm" everywhere.
+- **Family pills show chores:** progress ring, "2 of 5 chores left", open chores' emojis and stars to spend. The pills share the width and shrink with many people; tapping the emojis opens the chores. The separate calendar chips moved into the view menu.
+- **View pill** next to the clock with a menu for Day / Week / Month / Schedule and calendar visibility. The "Today / Tomorrow" column is gone (option `side_panel`, now off).
+- **Rewards:** Chores → Rewards. Create rewards with a star price for everyone or certain kids, see each person's stars to spend and progress, redeem (stars are spent) and undo. Sensors get `stars_balance`; redeeming fires `family_calendar_reward`.
+
+## 0.4.1 – 2026-12-07
+
+- Fix: the Doodles tab didn't show when the card config had a `tabs:` list saved before 0.4.0. `tabs` now only sets the order; new tabs always appear. To hide a tab use the new `hide_tabs` option (also in the visual editor as "Hide tabs").
+
+## 0.4.0 – 2026-12-07
+
+- **Draw a Doodle** (named like Skylight's feature): a Doodles tab with a drawing board (Pen, Marker, Neon, Rainbow; 3 sizes; colors; paper color; Undo, Redo, Reset; "From"). **Send** stores it as strokes; other screens pop it up and play it back. Gallery of recent doodles (replay, delete). Fires a `family_calendar_doodle` event.
+
+## 0.3.0 – 2026-12-07
+
+- **Lists use Home Assistant's to-do lists** (Shopping list, Local To-do, Google Tasks, ...) with live updates, instead of lists of their own. Settings → Lists: own name, icon, hide. The integration no longer creates `todo.family_calendar_*` entities and removes the old ones.
+- **Family calendar in Google:** Settings → Family calendar picks where family events live (Home Assistant or e.g. a shared Google calendar), with a button to move the existing events there.
+- **"Who" for events in Google and other calendars**, saved as a `👪 Who: ...` line in the description and read back for colors, filters and Day columns.
+- **No extra calendars:** `calendar.family_calendar` only exists while family events are kept in HA, and a member calendar only for members without a linked calendar. Entities that are no longer needed are removed automatically.
+- **Chores for several people at once:** pick several people and each gets their own copy.
+
+## 0.2.0 – 2026-12-07
+
+- **Link family members to Home Assistant calendars.** A member's edit form now lists every HA calendar (Google, CalDAV, Local Calendar...) to tick the ones that are theirs. A calendar can also belong to several people ("Belongs to" is now multi-select).
+- Events of a linked calendar count as that person's: their color (automatic unless the calendar has its own), their filter chip, their column in the Day view.
+- `calendar.family_calendar_<member>` now also includes the events of that member's linked calendars (read only there), so calendar triggers in automations see them.
+- A calendar's color can be set back to automatic ("A").
+- Fix: hidden calendars could not be edited.
+
+## 0.1.0 – 2026-12-07
+
+First version.
+
+- Integration `family_calendar`: local storage, websocket API for the card, calendar entities (family + one per member, editable from HA's Calendar panel), to-do entities per list, a chores sensor per member.
+- Card `custom:family-calendar-card`, served by the integration:
+  - Month, Week, Day and Schedule views. Week and Day are 24-hour grids sized by duration, with an hour range that fits the events.
+  - Family members with colors, emoji or photo, birthdays, and header filters.
+  - Event editor: emoji, members, all-day, multi-day, repeat rules, color, location, notes. Add to several selected days at once.
+  - Every other HA calendar (Google, CalDAV, ...) is shown automatically, with your own name, color, owner or hidden. A calendar picker lets you create events in a writable calendar, and those events can be edited and deleted from the card.
+  - Chore chart with stars and confetti, shared lists, weekly meal plan.
+  - Themes: `auto` (holiday or season per month) or a fixed theme, optional animation, background theme/transparent/glass.
+  - Panel layout: full screen with an "Up next" column on wide screens.

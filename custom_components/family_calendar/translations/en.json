@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Family Calendar",
+        "description": "Adds a local family calendar with chores, lists and a meal plan. Everything is stored in Home Assistant. Afterwards add the card `custom:family-calendar-card` to a dashboard and add your family members from the card's settings (gear button)."
+      }
+    },
+    "abort": {
+      "already_configured": "Family Calendar is already set up.",
+      "single_instance_allowed": "Family Calendar is already set up."
+    }
+  },
+  "services": {
+    "reset_pin": {
+      "name": "Reset parent PIN",
+      "description": "Removes the Family Calendar parent PIN (for a forgotten PIN). Set a new one in the card's Settings."
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# A dashboard view that shows only the Family Calendar, full screen.
+# Dashboard → Edit → Add view → View type "Panel (single card)" → Add card → Manual, paste the card part,
+# or paste this whole view in the raw configuration editor (under `views:`).
+- title: Family
+  path: family
+  icon: mdi:calendar-heart
+  type: panel
+  cards:
+    - type: custom:family-calendar-card
+      theme: auto              # holiday/season look per month; or classic, midnight, christmas, ...
+      background: transparent  # theme | transparent | glass
+      default_view: week       # day | week | month | schedule
+      first_day: sunday
+      weather_entity: weather.home
+      effects: true            # falling snow / leaves / hearts for the month's theme
+      # height: 100dvh         # use this when the HA header is hidden (kiosk mode)
+      # day_start_hour: 7      # Day/Week grid shows at least 7–21 and widens for earlier/later events
+      # day_end_hour: 21
+      # meal_slots: [Breakfast, Lunch, Dinner]
+      # custom_holidays:
+      #   - { date: "06-14", name: "Anniversary", emoji: "💍" }
+      # month_themes: { 8: autumn }   # change the automatic theme of a month
