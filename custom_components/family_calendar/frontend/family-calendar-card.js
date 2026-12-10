@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.24.0";
+const VERSION = "0.25.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -323,6 +323,7 @@ const TABS = {
 const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["schedule", "Schedule"]];
 // Overview: the calendar on the left, these boxes stacked on the right (in this order)
 const OV_WIDGETS = [["doodles", "Doodles (newest, flipping through)"], ["chores", "Today's chores"], ["meals", "Today's meals"], ["lists", "Lists (to-dos, shopping)"]];
+const KID_DEFAULTS = { calendar: "own", events: false, meals: "view", pages: [], lists: [] };
 const CHORE_EVERY = [[30, "every 30 minutes"], [60, "every hour"], [120, "every 2 hours"]];
 const PEOPLE_TABS = ["calendar", "chores", "lists", "overview"];
 const ACTIVITY = ["pointerdown", "keydown", "wheel", "touchstart"];
@@ -366,7 +367,6 @@ const DEFAULTS = {
   schedule_days: 14,
   day_start_hour: 7, // Day/Week grids show at least this range and widen for earlier/later events
   day_end_hour: 21,
-  week_layout: "time", // time (24-hour grid, length = duration) | list (cards per day)
   day_columns: "members", // members | single
   meal_slots: ["Breakfast", "Lunch", "Dinner", "Snack"],
   auto_calendars: true, // show every calendar Home Assistant has (Google, CalDAV, Local Calendar...)
@@ -429,7 +429,6 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             { name: "day_end_hour", selector: { number: { min: 1, max: 24, mode: "box" } } },
           ],
         },
-        { name: "week_layout", selector: { select: { mode: "dropdown", options: opt([["time", "Time grid (blocks sized by duration)"], ["list", "List of cards per day"]]) } } },
         { name: "layout", selector: { select: { mode: "dropdown", options: opt([["auto", "Automatic"], ["panel", "Full screen (panel)"], ["card", "Normal card"]]) } } },
         { name: "effects", selector: { boolean: {} } },
         { name: "show_clock", selector: { boolean: {} } },
@@ -439,7 +438,6 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         title: "Title (optional)", start_page: "Start page (the card's Settings → Home screen wins when set)", default_view: "Calendar view", first_day: "Week starts on", theme: "Theme", background: "Background",
         time_format: "Time format", holidays: "Holidays", hide_tabs: "Hide tabs (once the menu is sorted in the card's Settings, that wins)",weather_entity: "Weather (header)", height: "Height (e.g. 720px, empty = auto)",
         month_max_events: "Events per day (month)", day_start_hour: "Day/Week grid from (hour, widens when needed)", day_end_hour: "Day/Week grid until (hour, widens when needed)",
-        week_layout: "Week layout",
         effects: "Theme animation (falling snow, leaves...)", show_clock: "Show clock", doodle_popup: "Pop up new doodles from other screens",
         layout: "Layout", side_panel: "\"Up next\" column on wide screens (panel)",
       })[s.name],
@@ -661,7 +659,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   _tabs() {
     const { order, hidden } = this._menuState();
-    const tabs = order.filter((t) => !hidden.includes(t));
+    let tabs = order.filter((t) => !hidden.includes(t));
+    const lim = this._limits();
+    if (lim) {
+      // a kid's own menu (Family → the kid → Kid)
+      const kidTabs = tabs.filter((t) => !lim.pages.includes(t) && !(t === "meals" && lim.meals === "hide"));
+      if (kidTabs.length) tabs = kidTabs;
+    }
     return tabs.length ? tabs : ["calendar"];
   }
 
@@ -993,6 +997,15 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /** Resolve true when the feature may be used (not locked, or the right PIN was entered). */
   async _guard(feature) {
+    const lim = this._limits();
+    if (lim) {
+      // signed in as a kid: some things only parents do
+      const allowed = { events: lim.events, meals: lim.meals === "edit", settings: false, chores: false, rewards: false, doodles: false }[feature];
+      if (allowed === false) {
+        this._toast("Ask a parent to do that 🙂");
+        return false;
+      }
+    }
     if (!this._isLocked(feature)) return true;
     return this._askPin(LOCK_LABELS[feature]);
   }
@@ -1127,14 +1140,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   /** The event's people that aren't hidden (all of them if every one is hidden). */
   _shownMembers(ev) {
     const ids = ev.members || [];
-    const shown = ids.filter((id) => !this._hidden.has(id));
+    const shown = ids.filter((id) => !this._off(id));
     return shown.length ? shown : ids;
   }
   _visible(ev) {
     if (ev.src && this._hidden.has(`src:${ev.src}`)) return false;
     const ids = ev.members || [];
-    if (!ids.length) return !this._hidden.has("_family");
-    return ids.some((id) => !this._hidden.has(id));
+    if (!ids.length) return !this._off("_family");
+    return ids.some((id) => !this._off(id));
   }
   _eventsOn(day) {
     return (this._events || []).filter((ev) => this._visible(ev) && occursOn(ev, day));
@@ -1235,7 +1248,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <span class="pinfo"><span class="prow"><b>${esc(m.name)}</b>${open ? `<span class="pchores" data-a="goto-chores" title="Open chores">${open}</span>` : ""}</span><small>${esc(line)}${stars}</small></span>
       </button>`;
     };
-    const chips = members.length
+    const kid = this._kid();
+    const chips = kid
+      ? `<div class="people">${pill(kid)}</div>`
+      : members.length
       ? `<div class="people">${members.map(pill).join("")}
          ${this._familyPill()}</div>`
       : `<div class="people"><button class="person add" data-a="settings"><span class="av" style="--c:var(--fc-accent);--s:34px"><ha-icon icon="mdi:account-plus"></ha-icon></span><span class="pinfo"><b>Add family</b></span></button></div>`;
@@ -1268,15 +1284,40 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     }
   }
 
-  /** Is this person (or "" = the family / anyone) switched on in the pills at the top? */
+  /** Signed in with a kid's own Home Assistant account (their Person): that kid, else null. */
+  _kid() {
+    const me = this._meMember();
+    return me?.kid ? me : null;
+  }
+
+  /** The signed-in kid's limits (Family → the kid → Kid), else null. */
+  _limits() {
+    const k = this._kid();
+    return k ? { ...KID_DEFAULTS, ...(k.limits || {}) } : null;
+  }
+
+  /** Are this person's events left out of the calendar? (The pills at the top, or a kid's limits.) */
+  _off(id) {
+    const lim = this._limits();
+    if (!lim) return this._hidden.has(id);
+    if (lim.calendar === "all") return false;
+    if (id === "_family") return lim.calendar !== "own_family";
+    return id !== this._kid().id;
+  }
+
+  /** Is this person (or "" = the family / anyone) switched on? A kid only ever sees their own chores and to-dos. */
   _shown(memberId) {
+    const k = this._kid();
+    if (k) return memberId === k.id;
     return !this._hidden.has(memberId || "_family");
   }
 
   /** To-do items linked only to people switched off in the pills are left out. */
   _itemShown(entity, item) {
-    if (!this._hidden.size || !this._listPeople(this._todoAll().find((x) => x.entity === entity))) return true;
+    const k = this._kid();
+    if ((!k && !this._hidden.size) || !this._listPeople(this._todoAll().find((x) => x.entity === entity))) return true;
     const who = this._itemWho(entity, item.uid);
+    if (k) return who.some((m) => m.id === k.id); // a kid sees only their own to-dos
     return !who.length || who.some((m) => this._shown(m.id));
   }
 
@@ -1314,7 +1355,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const tabs = this._tabs();
     if (this._data && !tabs.includes(this._tab)) this._tab = tabs[0];
     rail.innerHTML = (tabs.length > 1 ? tabs : []).map((t) => `<button class="tab ${this._tab === t ? "on" : ""}" data-a="tab" data-tab="${t}" title="${TABS[t].label}"><ha-icon icon="${TABS[t].icon}"></ha-icon><span>${TABS[t].label}</span></button>`).join("")
-      + `<span class="grow"></span><button class="tab" data-a="settings" title="Family & settings"><ha-icon icon="mdi:cog-outline"></ha-icon><span>Settings</span></button>`
+      + `<span class="grow"></span>${this._kid() ? "" : `<button class="tab" data-a="settings" title="Family & settings"><ha-icon icon="mdi:cog-outline"></ha-icon><span>Settings</span></button>`}`
       + (this._config.show_version ? `<span class="ver">v${VERSION}</span>` : "");
     this._updateFab();
   }
@@ -1324,7 +1365,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const fab = this.shadowRoot.querySelector(".fab");
     if (!fab) return;
     const doodle = this._tab === "doodles";
-    fab.hidden = !["calendar", "chores", "doodles"].includes(this._tab) || !!this._error;
+    const lim = this._limits();
+    const kidCant = lim && ((this._tab === "calendar" && !lim.events) || this._tab === "chores");
+    fab.hidden = !["calendar", "chores", "doodles"].includes(this._tab) || !!this._error || !!kidCant;
     fab.querySelector("ha-icon")?.setAttribute("icon", doodle ? "mdi:send" : "mdi:plus");
     fab.title = doodle ? "Send doodle" : "Add";
     fab.classList.toggle("off", doodle && !this._dzState().strokes.length);
@@ -1488,7 +1531,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _weekHtml() {
-    if (this._config.week_layout === "list") return this._weekListHtml();
+    // always the time grid (the old "list" layout had no times)
     const s0 = startOfWeek(this._cursor, this._firstDay());
     const today = this._today();
     const days = [...Array(7)].map((_, i) => {
@@ -1533,44 +1576,23 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }).join("");
       return `<div class="dcol ${col.today ? "today" : ""}" data-a="slot" ${col.attrs}>${blocks}${col.today ? `<div class="now" hidden></div>` : ""}</div>`;
     }).join("");
-    return `<div class="scroll dscroll"><div class="dgrid" style="--hours:${h1 - h0}" data-h0="${h0}" data-h1="${h1}"><div class="gut">${hours.join("")}</div><div class="dcols">${colHtml}</div></div></div>`;
-  }
-
-  _weekListHtml() {
-    const s = startOfWeek(this._cursor, this._firstDay());
-    const today = this._today();
-    let cols = "";
-    for (let i = 0; i < 7; i++) {
-      const d = addDays(s, i);
-      const key = ymd(d);
-      const evs = this._eventsOn(key);
-      const hol = this._holidays(key);
-      const cards = evs.map((ev) => {
-        const color = this._color(ev);
-        const people = (ev.members || []).map((id) => this._avatar(this._member(id), 20)).join("");
-        const multi = isAllDayLike(ev);
-        const when = ev.all_day ? "All day" : multi ? `${this._time(parseWhen(ev.start), true)} → ${this._fmt(parseWhen(ev.end), { weekday: "short" })}` : `${this._time(parseWhen(ev.start))} – ${this._time(parseWhen(ev.end))}`;
-        return `<div class="ecard${ev.all_day ? " allday" : ""}" style="--c:${esc(color)};${esc(this._stripes(ev, 26))}" data-a="event" data-i="${ev._i}">
-          <div class="et">${esc(when)}</div><div class="en">${ev.emoji ? esc(ev.emoji) + " " : ""}${esc(ev.title)}</div>${people ? `<div class="ep">${people}</div>` : ""}</div>`;
-      }).join("");
-      cols += `<div class="wcol ${key === today ? "today" : ""} ${this._sel.has(key) ? "sel" : ""}" data-a="day" data-day="${key}">
-        <div class="wh"><span class="wdn">${esc(this._fmt(d, { weekday: "short" }))}</span><span class="n">${d.getDate()}</span></div>
-        ${hol.map((h) => `<div class="whol">${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}
-        <div class="wl">${cards || `<div class="none">+</div>`}</div></div>`;
-    }
-    return `<div class="week scroll">${cols}</div>`;
+    // the current time: a line across every day, the time on the left, strongest in today's column
+    const hasToday = cols.some((col) => col.today);
+    const nowAll = hasToday ? `<div class="nowall" hidden></div>` : "";
+    const nowLbl = hasToday ? `<div class="nowlbl" hidden></div>` : "";
+    return `<div class="scroll dscroll"><div class="dgrid" style="--hours:${h1 - h0}" data-h0="${h0}" data-h1="${h1}"><div class="gut">${hours.join("")}${nowLbl}</div><div class="dcols">${colHtml}${nowAll}</div></div></div>`;
   }
 
   _dayHtml() {
     const key = ymd(this._cursor);
     const c = this._config;
     const evs = this._eventsOn(key);
-    const members = this._members().filter((m) => !this._hidden.has(m.id));
+    const members = this._members().filter((m) => !this._off(m.id));
     let columns;
     if (c.day_columns === "single" || !members.length) columns = [{ id: null, name: "", m: null }];
     else {
       columns = members.map((m) => ({ id: m.id, name: m.name, m }));
-      if (!this._hidden.has("_family")) columns.push({ id: "_family", name: "Family", m: null });
+      if (!this._off("_family")) columns.push({ id: "_family", name: "Family", m: null });
     }
     const inCol = (ev, col) => col.id === null || (col.id === "_family" ? !(ev.members || []).length : (ev.members || []).includes(col.id));
     const hol = this._holidays(key);
@@ -1596,9 +1618,15 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const h0 = Number(grid.dataset.h0), h1 = Number(grid.dataset.h1);
     const mins = (now.getHours() - h0) * 60 + now.getMinutes();
     const show = mins >= 0 && mins <= (h1 - h0) * 60;
-    this.shadowRoot.querySelectorAll(".now").forEach((line) => {
+    this.shadowRoot.querySelectorAll(".now, .nowall, .nowlbl").forEach((line) => {
       line.hidden = !show;
       if (show) line.style.top = `${(mins / ((h1 - h0) * 60)) * 100}%`;
+      if (show && line.classList.contains("nowlbl")) line.textContent = this._time(now);
+    });
+    // hide hour labels the time label would cover
+    this.shadowRoot.querySelectorAll(".dgrid .hr").forEach((hr) => {
+      const top = parseFloat(hr.style.top);
+      hr.classList.toggle("near", show && Math.abs(top - (mins / ((h1 - h0) * 60)) * 100) < 2.5);
     });
   }
 
@@ -1748,7 +1776,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _todoVisible() {
-    return this._todoAll().filter((x) => !x.hidden);
+    const lim = this._limits();
+    return this._todoAll().filter((x) => !x.hidden && (!lim?.lists.length || lim.lists.includes(x.entity)));
   }
 
   _todoName(x) {
@@ -1880,7 +1909,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const showCal = s.ov_view !== "none";
     // while the doorbell rings, its camera takes the doodles' place (or comes first)
     const make = { doodles: () => (this._ring ? this._ovBell() : this._ovDoodles()), chores: () => this._ovChores(), meals: () => this._ovMeals(), lists: () => this._ovLists() };
-    const side = (this._ring && !s.ov_widgets.includes("doodles") ? this._ovBell() : "") + OV_WIDGETS.filter(([k]) => s.ov_widgets.includes(k)).map(([k]) => make[k]()).join("");
+    // a kid only gets the boxes of pages in their own menu (doodles always)
+    const kidTabs = this._limits() ? this._tabs() : null;
+    const widgets = OV_WIDGETS.filter(([k]) => s.ov_widgets.includes(k) && (!kidTabs || k === "doodles" || kidTabs.includes(k)));
+    const side = (this._ring && !s.ov_widgets.includes("doodles") ? this._ovBell() : "") + widgets.map(([k]) => make[k]()).join("");
     if (!showCal && !side) return `<div class="empty"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon><p>Nothing picked for the Overview yet.<br>Choose what it shows in Settings → Overview.</p></div>`;
     let cal = "";
     if (showCal) {
@@ -2509,6 +2541,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "prev": case "next": this._move(a === "next" ? 1 : -1); break;
       case "today": this._cursor = new Date(); this._fetch(); this._render(); break;
       case "filter": {
+        if (this._kid() && !String(d.id).startsWith("src:")) break; // a kid's calendar is set by their limits
         this._hidden.has(d.id) ? this._hidden.delete(d.id) : this._hidden.add(d.id);
         try { localStorage.setItem(this._storeKey(), JSON.stringify([...this._hidden])); } catch { /* ignore */ }
         this._render();
@@ -2760,6 +2793,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _keepMember() {
     const f = this._readForm();
     Object.assign(f.edit, { name: f.m_name ?? f.edit.name, emoji: f.m_emoji ?? f.edit.emoji, person: f.m_person ?? f.edit.person, birthday: f.m_birthday ?? f.edit.birthday, kid: f.m_kid ?? f.edit.kid });
+    const lim = this._readLimits();
+    if (lim) f.edit.limits = lim;
   }
 
   /** Keep typed calendar fields when the calendar form re-renders. */
@@ -2775,6 +2810,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _onDialogChange(e) {
     const name = e.target.name;
     if (!this._form) return;
+    if (name === "m_kid" && this._form.edit) {
+      // show or hide the kid's limits
+      this._keepMember();
+      this._renderForm();
+      return;
+    }
     if (name === "m_photo" && this._form.edit) {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -2942,7 +2983,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "save-member": {
         this._readForm();
         const { cals, photo, photoNew, ...rest } = f.edit;
-        const m = { ...rest, ...(photoNew !== undefined ? { photo: photoNew } : {}), name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, kid: !!f.m_kid, calendars: cals, phones: f.edit.phones || [] };
+        const m = { ...rest, ...(photoNew !== undefined ? { photo: photoNew } : {}), name: f.m_name, emoji: f.m_emoji, person: f.m_person, birthday: f.m_birthday, kid: !!f.m_kid, ...(f.m_kid ? { limits: this._readLimits() || f.edit.limits || {} } : {}), calendars: cals, phones: f.edit.phones || [] };
         // first phone added: remember this dashboard page as the one notifications open
         if ((f.edit.phones || []).length && !this._data?.settings?.doodle_notify?.url) {
           this._call("settings/save", { settings: { doodle_notify: { targets: [], url: window.location.pathname } } }).catch(() => {});
@@ -3221,7 +3262,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const [h, m] = st.split(":").map(Number);
       const endH = Math.min(h + 1, 23);
       const contiguous = list.length > 1 && isContiguous(list);
-      const visible = this._members().filter((mm) => !this._hidden.has(mm.id));
+      const visible = this._members().filter((mm) => !this._off(mm.id));
       f = {
         type: "event", id: null, target: "", targetManual: false, copies: [], group: "", title: edit?.title || "", emoji: edit?.emoji || "",
         members: members || edit?.members || (visible.length === 1 ? [visible[0].id] : []), color: "",
@@ -3717,6 +3758,41 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ${visible.includes("overview") ? "" : `<div class="hint">The Overview page is hidden in Menu & home screen.</div>`}`;
   }
 
+  /** Family → a kid → what they may see and do when signed in with their own account. */
+  _kidLimitsHtml(m) {
+    const lim = { ...KID_DEFAULTS, ...(m.limits || {}) };
+    const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`).join("");
+    const pages = Object.keys(TABS).filter((t) => t !== "meals");
+    const lists = this._todoAll().filter((x) => !x.hidden);
+    const who = m.name || "this kid";
+    return `<div class="sec">When ${esc(who)} is signed in</div>
+      <div class="hint">${m.person ? `Applies when the card is opened with ${esc(who)}'s own Home Assistant account (their Person). On other accounts, like the wall tablet, everything stays as it is.` : `Pick ${esc(who)}'s Person above first: the limits apply when the card is opened with their own Home Assistant account.`} Kids never see Settings and can't create, change or delete chores and rewards; drawing and sending doodles always works.</div>
+      <div class="form">
+        <div class="row"><span class="lbl">Calendar</span><select name="kl_calendar">${opt([["own", "Only their own events"], ["own_family", "Their own and family events"], ["all", "Everyone's events"]], lim.calendar)}</select></div>
+        <div class="row"><label class="tog"><input type="checkbox" name="kl_events" ${lim.events ? "checked" : ""}><span></span>Can add, change and delete events</label></div>
+        <div class="row"><span class="lbl">Meal plan</span><select name="kl_meals">${opt([["hide", "Hidden"], ["view", "View only"], ["edit", "Can change it"]], lim.meals)}</select></div>
+      </div>
+      <div class="hint">Pages in ${esc(who)}'s menu:</div>
+      <div class="locks">${pages.map((t) => `<label class="lockrow"><input type="checkbox" name="kl_pg_${t}" ${lim.pages.includes(t) ? "" : "checked"}><span>${esc(TABS[t].label)}</span></label>`).join("")}</div>
+      ${lists.length ? `<div class="hint">Lists ${esc(who)} sees (none ticked = all). On to-do lists they only see the items linked to them.</div>
+        <div class="locks">${lists.map((x) => `<label class="lockrow"><input type="checkbox" name="kl_ls_${esc(x.entity)}" ${lim.lists.includes(x.entity) ? "checked" : ""}><span>${esc(this._todoName(x))}</span></label>`).join("")}</div>` : ""}`;
+  }
+
+  /** The kid limits as ticked in the member form (null when the form has none). */
+  _readLimits() {
+    const root = this._dlgRoot();
+    const cal = root?.querySelector('[name="kl_calendar"]');
+    if (!cal) return null;
+    const ticked = (prefix, on) => [...root.querySelectorAll(`input[name^="${prefix}"]`)].filter((el) => el.checked === on).map((el) => el.name.slice(prefix.length));
+    return {
+      calendar: cal.value,
+      events: !!root.querySelector('[name="kl_events"]')?.checked,
+      meals: root.querySelector('[name="kl_meals"]')?.value || "view",
+      pages: ticked("kl_pg_", false),
+      lists: ticked("kl_ls_", true),
+    };
+  }
+
   _choreNotify() {
     const cn = this._data?.settings?.chore_notify || {};
     return { parents: cn.parents || [], every: Number(cn.every || 60) };
@@ -3895,6 +3971,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="row"><span class="lbl">Birthday</span><input type="date" name="m_birthday" value="${esc(m.birthday)}"></div>
         <div class="row"><label class="tog"><input type="checkbox" name="m_kid" ${m.kid ? "checked" : ""}><span></span>Kid</label></div>
         <div class="hint">The chores kids tick off are collected for the parents' summary (Settings → Chores).</div>
+        ${m.kid ? this._kidLimitsHtml(m) : ""}
         <div class="sec">Calendars</div>
         ${this._allSources().some((x) => !this._isFamilyCal(x.entity))
           ? `<div class="calpick">${this._allSources().filter((x) => !this._isFamilyCal(x.entity)).map((x) => {
@@ -4356,6 +4433,9 @@ ha-card.is-panel { border-radius:0; }
 .wallc.today { background:var(--fc-soft); }
 .wallc .chip.bar.cont, .wallc .chip.bar.goes { margin:0; border-radius:6px; }
 .now { position:absolute; left:0; right:0; height:2px; background:var(--error-color, #e53935); z-index:2; pointer-events:none; }
+.nowall { position:absolute; left:0; right:0; height:0; border-top:1.5px solid color-mix(in srgb, var(--error-color, #e53935) 55%, transparent); z-index:1; pointer-events:none; }
+.nowlbl { position:absolute; right:4px; transform:translateY(-50%); z-index:3; padding:1px 6px; border-radius:999px; background:var(--error-color, #e53935); color:#fff; font-size:11px; font-weight:700; white-space:nowrap; pointer-events:none; }
+.hr.near { visibility:hidden; }
 .now::before { content:""; position:absolute; left:-5px; top:-4px; width:10px; height:10px; border-radius:50%; background:inherit; }
 
 /* schedule */

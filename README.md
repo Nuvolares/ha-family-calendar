@@ -50,6 +50,9 @@ It is one custom integration that also serves its own dashboard card (`custom:fa
 - **Settings → Home screen:** the page the card starts on, and whether it goes back there (to today, closing pop-ups that are only being looked at) after 30 seconds to 30 minutes without a touch. Forms being filled in are never closed.
 - These settings are stored in the integration, so every screen with the card uses them.
 
+**Kids**
+- Mark a family member as **Kid** in their settings. When the card is opened with that kid's own Home Assistant account (their *Person*), their limits apply: which events they see (their own, their own and family, or everyone's), whether they may add or change events, which pages are in their menu, the meal plan (hidden, view only or editable) and which lists they see. On to-do lists they see only the items linked to them, in Chores only their own chores. No Settings, no creating or changing chores and rewards. Doodles always work. The integration enforces the limits too (except for lists, which Home Assistant writes directly).
+
 **Parent lock**
 - **Settings → Parent lock:** set a 4–8 digit PIN and tick what it protects: creating/editing/deleting chores, un-checking done chores, creating/editing/deleting rewards, redeeming rewards, events, the meal plan, deleting doodles. **Settings is always protected** once a PIN is set.
 - A protected action shows a number pad. The right PIN unlocks for 5 minutes; a green **Lock** pill in the header locks again right away.
@@ -99,7 +102,6 @@ To add Google calendars: **Settings → Devices & services → Add integration �
 | `doodle_popup` / `doodle_popup_seconds` | `true` / `30` | pop up doodles sent from another screen |
 | `first_day` | `sunday` | or `monday` |
 | `time_format` | `auto` | `12`, `24` |
-| `week_layout` | `time` | `time` (hour grid) or `list` (cards per day) |
 | `day_start_hour` / `day_end_hour` | `7` / `21` | smallest hour range of the Day/Week grid |
 | `day_columns` | `members` | Day view columns per member, or `single` |
 | `month_max_events` | `4` | events per day cell before "+N more" |

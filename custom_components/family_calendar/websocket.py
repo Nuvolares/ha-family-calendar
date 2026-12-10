@@ -19,6 +19,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN, SIGNAL_UPDATED, VERSION
 from .doodles import DoodleError
+from .kids import may
 from .store import FamilyData, FamilyError, PinRequired
 
 # Which parent-lock feature protects which action.
@@ -211,6 +212,11 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
 @websocket_api.async_response
 async def ws_action(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     if (data := _data(hass, connection, msg)) is None:
+        return
+    # a kid signed in with their own account: only what their limits allow
+    me = data.member_for_user(connection.user.id if connection.user else None)
+    if me and me.get("kid") and not may(msg["action"], me.get("limits")):
+        connection.send_error(msg["id"], "kid", "Ask a parent to do that 🙂")
         return
     try:
         result = await _run(data, msg["action"], msg["data"])

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.0 – 2026-12-09
+
+- **Limits for kids:** in a kid's member settings (with *Kid* on) choose what they may see and do when the card is opened with their own Home Assistant account (their *Person*): which events they see (only their own, their own and family events, or everyone's), whether they may add, change and delete events (off by default), which pages are in their menu, the meal plan (hidden, view only or editable) and which lists they see. On to-do lists they only see the items linked to them, and in Chores only their own chores. Kids never see Settings and can't create, change or delete chores and rewards; doodling and the doodle carousel always work. The integration enforces these too (lists are written by Home Assistant directly, so for those it's the card only). Other accounts, like the wall tablet, are not affected.
+- **Week view always has times:** the week is always the time grid with the hours on the left and every event at its time (the "list of cards per day" layout is gone).
+- **Current time across the whole week:** a red line runs across all days at the current time, with the time on the left, and stronger in today's column (also in the Day view).
+
 ## 0.24.0 – 2026-12-08
 
 - **Chore summary for parents:** mark the kids (Family → their settings → *Kid*), then pick in **Settings → Chores** which parents get the summary and how often (every 30 minutes, every hour or every 2 hours). The chores the kids tick off are collected and sent as one message per interval to the parents' phones: each kid with their chores and stars. Nothing is sent when nothing was done, and a chore that's un-ticked before the summary goes out is left out. Tapping it opens the Chores page (also when the app was closed). **Send test** sends it to one parent right away.

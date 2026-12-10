@@ -25,6 +25,7 @@ from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
 from .doodles import GALLERY, DoodleFiles, notify_targets
 from .digest import clean_every, queue_add, queue_remove
+from .kids import clean_limits
 from .photos import (
     FOLDER as PHOTO_FOLDER,
     URL as PHOTO_URL,
@@ -218,6 +219,9 @@ class FamilyData:
         if "kid" in raw:
             member["kid"] = bool(raw.get("kid"))
         member.setdefault("kid", False)
+        if "limits" in raw:
+            # what a kid may see and do when signed in with their own account
+            member["limits"] = clean_limits(raw.get("limits"))
         if "photo" in raw:
             # own photo: a JPEG data URL from the card, or "" to remove it
             await self._set_photo(member, raw.get("photo") or "")
@@ -469,6 +473,16 @@ class FamilyData:
     async def clear_chore_queue(self) -> None:
         self.data["chore_queue"] = []
         await self._store.async_save(self.data)
+
+    def member_for_user(self, user_id: str | None) -> dict[str, Any] | None:
+        """The family member whose Person belongs to this Home Assistant user."""
+        if not user_id:
+            return None
+        for member in self.members:
+            state = self.hass.states.get(member.get("person") or "")
+            if state and state.attributes.get("user_id") == user_id:
+                return member
+        return None
 
     def set_pending(self, member_id: str, url: str, seconds: int = 600) -> None:
         self.pending_open[member_id] = (url, time.time() + seconds)
