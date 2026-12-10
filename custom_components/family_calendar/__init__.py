@@ -9,6 +9,7 @@ serves its own dashboard card (custom:family-calendar-card) and exposes:
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 from homeassistant.components.frontend import add_extra_js_url
@@ -19,6 +20,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.core import ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 
@@ -88,6 +90,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bo
     async def _fill_phones(_hass: HomeAssistant) -> None:
         # once: members linked to a Person get that person's Companion apps as their phones
         await data.async_fill_phones()
+        await data.async_refresh_cal_breaks()
+
+    async def _breaks(_now) -> None:
+        # school breaks found in calendars ("Winter Break", "No School"): chores rest on those days
+        await data.async_refresh_cal_breaks()
+
+    entry.async_on_unload(async_track_time_interval(hass, _breaks, timedelta(minutes=30)))
 
     entry.async_on_unload(async_at_started(hass, _fill_phones))
 

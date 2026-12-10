@@ -162,6 +162,11 @@ def chore_due(chore: dict[str, Any], day: date) -> bool:
         return bool(repeat.get("date")) and parse_date(repeat["date"]) == day
     if kind == "weekdays":
         return day.weekday() < 5
+    if kind == "monthly":
+        # on that day of the month; the 31st falls on the last day of shorter months
+        want = int(repeat.get("day") or 1)
+        last = (date(day.year + day.month // 12, day.month % 12 + 1, 1) - timedelta(days=1)).day
+        return day.day == min(want, last)
     if kind == "weekly":
         days = repeat.get("days")
         return day.weekday() in (days if days else [parse_date(since).weekday() if since else 0])

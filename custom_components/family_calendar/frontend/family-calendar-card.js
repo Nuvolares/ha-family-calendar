@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.25.2";
+const VERSION = "0.26.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -311,6 +311,7 @@ export function layoutColumns(items) {
 const EMOJIS = ["", "🎂", "🎉", "⚽", "🏀", "⚾", "🏈", "🎾", "🏊", "🩰", "🎹", "🎸", "🎨", "📚", "🏫", "🎓", "🩺", "🦷", "💇", "✈️", "🚗", "🏖️", "🏕️", "🍽️", "🍕", "🛒", "🧹", "🐶", "🎬", "🎮", "💼", "🎁", "⛪", "❤️", "⭐", "🎄"];
 const CHORE_EMOJIS = ["", "🛏️", "🧹", "🧺", "🍽️", "🗑️", "🐶", "🐱", "🪴", "📚", "🦷", "🛁", "👕", "🧸", "🚿", "🧽", "🎒", "🎹", "🏃", "💊"];
 const COLORS = ["#4f8ef7", "#f2709c", "#34c38f", "#f7a23b", "#9b6cf2", "#f25f5c", "#2ec4d6", "#c2a83e", "#7f8c9a", "#e86ad6"];
+const CHORE_REPEATS = [["daily", "Every day"], ["weekdays", "Weekdays"], ["weekly", "On certain days"], ["monthly", "Once a month"], ["once", "Just once"]];
 const TIMES = [["", "Any time"], ["morning", "Morning"], ["afternoon", "Afternoon"], ["evening", "Evening"]];
 const TABS = {
   overview: { icon: "mdi:view-dashboard-outline", label: "Overview" },
@@ -322,6 +323,10 @@ const TABS = {
 };
 const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["schedule", "Schedule"]];
 // Overview: the calendar on the left, these boxes stacked on the right (in this order)
+// kinds of break: [label, emoji]
+const BREAK_KINDS = { school: ["School break", "🎒"], vacation: ["Vacation", "🏖️"] };
+// what a chore does on break days (see breaks.py)
+const CHORE_PAUSES = [["", "Always"], ["school", "Not on school breaks or vacations"], ["vacation", "Not on vacations"], ["only", "Only on school breaks"]];
 const OV_WIDGETS = [["doodles", "Doodles (newest, flipping through)"], ["chores", "Today's chores"], ["meals", "Today's meals"], ["lists", "Lists (to-dos, shopping)"]];
 const KID_DEFAULTS = { calendar: "own", events: false, meals: "view", pages: [], lists: [] };
 const CHORE_EVERY = [[30, "every 30 minutes"], [60, "every hour"], [120, "every 2 hours"]];
@@ -699,7 +704,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _atHome() {
     const [tab, view] = this._home();
     return this._tab === tab && (!view || this._view === view) && ymd(this._cursor) === this._today()
-      && !this._vmenu && !(tab === "chores" && this._choreMode === "rewards");
+      && !this._vmenu && !(tab === "chores" && (this._choreMode || "chores") !== "chores");
   }
 
   _goHome() {
@@ -759,9 +764,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       if (token !== this._fetchToken) return;
       this._error = this._wsError(err);
     }
-    const sources = this._sources();
+    const sources = [...this._sources(), ...this._allSources().filter((x) => x.breaks)];
     const extKey = `${start}|${end}|${JSON.stringify(sources)}`;
-    if (!sources.length) this._ext = [];
+    if (!sources.length) { this._ext = []; this._calBreaks = []; }
     else if ((extKey !== this._extKey || Date.now() - (this._extAt || 0) > 600000)) {
       this._extKey = extKey;
       this._extAt = Date.now();
@@ -773,9 +778,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   async _fetchExternal(start, end) {
     const out = [];
+    const breaks = []; // "Winter Break", "No School" in calendars with breaks on
     const s = parseYmd(start).toISOString();
     const e = parseYmd(end).toISOString();
-    for (const conf of this._sources()) {
+    const shown = this._sources();
+    // calendars only used for their school breaks are read too, but their events aren't shown
+    const breaksOnly = this._allSources().filter((x) => x.breaks && !shown.some((y) => y.entity === x.entity));
+    for (const conf of [...shown, ...breaksOnly]) {
+      const onlyBreaks = breaksOnly.includes(conf);
       const owners = this._isFamilyCal(conf.entity) ? [] : this._srcMembers(conf).map((m) => m.id);
       try {
         const items = await this._hass.callApi("GET", `calendars/${conf.entity}?start=${encodeURIComponent(s)}&end=${encodeURIComponent(e)}`);
@@ -785,6 +795,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           const who = parseWho(it.description);
           const tagged = who.names.map((n) => this._members().find((m) => m.name.toLowerCase() === n.toLowerCase())).filter(Boolean);
           const toLocal = (v) => (v.date ? v.date : fmtWhen(new Date(v.dateTime), false));
+          if (conf.breaks && allDay && isBreakTitle(it.summary)) {
+            const last = ymd(addDays(parseYmd(toLocal(it.end || it.start)), -1));
+            breaks.push({ id: `cal:${conf.entity}:${it.uid || i}`, title: it.summary, kind: "school", start: it.start.date, end: last < it.start.date ? it.start.date : last, members: owners, cal: conf.entity });
+          }
+          if (onlyBreaks) return;
           out.push({
             id: `ext:${conf.entity}:${it.uid || i}:${it.recurrence_id || ""}`,
             title: it.summary || "(no title)",
@@ -815,6 +830,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         console.warn(`${CARD}: could not read ${conf.entity}`, err);
       }
     }
+    this._calBreaks = breaks;
     return out;
   }
 
@@ -1157,7 +1173,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _eventsOn(day) {
     return (this._events || []).filter((ev) => this._visible(ev) && occursOn(ev, day));
   }
+  /** Holidays and birthdays, then school breaks and vacations (with .brk) of the people shown. */
   _holidays(day) {
+    const brk = this._breaksOn(day).filter((b) => !b.members?.length || b.members.some((id) => !this._off(id)))
+      .map((b) => ({ emoji: b.emoji || BREAK_KINDS[b.kind]?.[1] || "🎒", name: b.title, brk: b }));
+    return [...this._holidayList(day), ...brk];
+  }
+
+  _holidayList(day) {
     if (this._config.holidays === "none" && !this._config.custom_holidays?.length && !this._members().some((m) => m.birthday)) return [];
     const year = Number(day.slice(0, 4));
     this._holCache ||= {};
@@ -1170,6 +1193,28 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
   _theme() {
     return themeFor(this._config, this._cursor);
+  }
+
+  /* ---------- school breaks & vacations ---------- */
+
+  /** Breaks kept in the integration plus those found in calendars with "breaks" on. */
+  _breaks() {
+    return [...(this._data?.breaks || []), ...(this._calBreaks || [])];
+  }
+
+  _breaksOn(day) {
+    return this._breaks().filter((b) => b.start <= day && day <= b.end);
+  }
+
+  /** Click target for a break label: own breaks open their editor, calendar ones the calendar event. */
+  _brkAttr(h) {
+    return h.brk && !h.brk.cal ? ` data-a="edit-break" data-id="${esc(h.brk.id)}"` : "";
+  }
+
+  /** Is a chore due that day, and not resting for a school break or vacation? */
+  _choreActive(chore, date) {
+    if (!choreDue(chore, date)) return false;
+    return !chore.pause || !chorePaused(chore.pause, breakKinds(ymd(date), chore.member || "", this._breaks()));
   }
   _avatar(m, size = 28) {
     if (!m) return "";
@@ -1355,7 +1400,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _familyPill() {
     const now = new Date();
     const done = this._data?.completions?.[ymd(now)] || {};
-    const due = (this._data?.chores || []).filter((c) => !c.member && choreDue(c, now));
+    const due = (this._data?.chores || []).filter((c) => !c.member && this._choreActive(c, now));
     const n = due.filter((c) => done[c.id] !== undefined).length;
     const left = due.length - n;
     const line = due.length ? (left ? `${left} of ${due.length} shared chores left` : "Shared chores done 🎉") : "Shared events";
@@ -1427,7 +1472,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._dzPending = true; // don't replace the canvas in the middle of a stroke
       return;
     }
-    const html = { overview: () => this._overviewHtml(), calendar: () => this._calendarHtml(), chores: () => (this._choreMode === "rewards" ? this._rewardsHtml() : this._choresHtml()), lists: () => this._listsHtml(), meals: () => this._mealsHtml(), doodles: () => this._doodlesHtml() }[this._tab]();
+    const html = { overview: () => this._overviewHtml(), calendar: () => this._calendarHtml(), chores: () => (this._choreMode === "rewards" ? this._rewardsHtml() : this._choreMode === "list" ? this._choreListHtml() : this._choresHtml()), lists: () => this._listsHtml(), meals: () => this._mealsHtml(), doodles: () => this._doodlesHtml() }[this._tab]();
     body.innerHTML = html;
     if (this._tab === "doodles") this._mountDoodle();
     if (this._tab === "overview") this._mountOverview();
@@ -1507,14 +1552,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const key = ymd(d);
       const evs = this._eventsOn(key).filter((ev) => key !== ymd(now) || ev.all_day || parseWhen(ev.end) > now);
       const hol = this._holidays(key);
-      return `<div class="sblk"><div class="slabel">${esc(label)}</div>${hol.map((h) => `<div class="hol big">${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}
+      return `<div class="sblk"><div class="slabel">${esc(label)}</div>${hol.map((h) => `<div class="hol big${h.brk ? " brk" : ""}"${this._brkAttr(h)}>${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}
         ${evs.map((ev) => `<div class="srow" style="--c:${esc(this._color(ev))}" data-a="event" data-i="${ev._i}"><i style="${esc(this._stripes(ev, 100, "180deg"))}"></i><span class="sn">${ev.emoji ? esc(ev.emoji) + " " : ""}${esc(ev.title)}<small>${esc(ev.all_day ? "All day" : this._time(parseWhen(ev.start)))}</small></span></div>`).join("") || `<div class="none">Nothing planned</div>`}</div>`;
     };
     let chores = "";
     if (this._tabs().includes("chores") && this._data.chores.length) {
       const today = ymd(now);
       const done = this._data.completions[today] || {};
-      const due = this._data.chores.filter((c) => choreDue(c, now));
+      const due = this._data.chores.filter((c) => this._choreActive(c, now));
       chores = `<div class="sblk"><div class="slabel">Chores today</div>${this._members().map((m) => {
         const mine = due.filter((c) => c.member === m.id);
         if (!mine.length) return "";
@@ -1550,9 +1595,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const key = ymd(d);
       const evs = this._eventsOn(key);
       const hol = this._holidays(key);
-      const cls = [d.getMonth() !== month && "out", key === today && "today", this._sel.has(key) && "sel", key < today && "past"].filter(Boolean).join(" ");
+      const cls = [d.getMonth() !== month && "out", key === today && "today", this._sel.has(key) && "sel", key < today && "past", hol.some((h) => h.brk) && "onbreak"].filter(Boolean).join(" ");
       cells += `<div class="cell ${cls}" data-a="day" data-day="${key}">
-        <div class="dn"><span class="n">${d.getDate()}</span>${hol.map((h) => `<span class="hol" title="${esc(h.name)}">${esc(h.emoji)}<em>${esc(h.name)}</em></span>`).join("")}</div>
+        <div class="dn"><span class="n">${d.getDate()}</span>${hol.map((h) => `<span class="hol${h.brk ? " brk" : ""}" title="${esc(h.name)}"${this._brkAttr(h)}>${esc(h.emoji)}<em>${esc(h.name)}</em></span>`).join("")}</div>
         <div class="evs">${evs.slice(0, max).map((ev) => this._chip(ev, key)).join("")}${evs.length > max ? `<div class="more">+${evs.length - max} more</div>` : ""}</div>
       </div>`;
     }
@@ -1599,9 +1644,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       layoutColumns(items);
       const timed = items.map(({ ev, s, e, col: ci, cols: n }) => card(ev, x.key, `;top:${pct(s)};height:${pct(e - s)};left:calc(${(ci / n) * 100}% + 1px);width:calc(${100 / n}% - 2px)`)).join("");
       const now = x.key === today;
-      cells += `<div class="wcol wkbg ${now ? "today" : ""} ${this._sel.has(x.key) ? "sel" : ""}" style="${col};grid-row:1 / -1" data-a="day" data-day="${x.key}"></div>
+      cells += `<div class="wcol wkbg ${now ? "today" : ""} ${this._sel.has(x.key) ? "sel" : ""} ${x.hol.some((h) => h.brk) ? "onbreak" : ""}" style="${col};grid-row:1 / -1" data-a="day" data-day="${x.key}"></div>
         <div class="wh" style="${col};grid-row:1" data-a="day" data-day="${x.key}"><span class="wdn">${esc(this._fmt(x.d, { weekday: "short" }))}</span><span class="n">${x.d.getDate()}</span></div>
-        ${anyTop ? `<div class="wl wkall" style="${col};grid-row:2">${x.hol.map((h) => `<div class="whol">${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}${x.allDay.map((ev) => card(ev, x.key)).join("")}</div>` : ""}
+        ${anyTop ? `<div class="wl wkall" style="${col};grid-row:2">${x.hol.map((h) => `<div class="whol${h.brk ? " brk" : ""}"${this._brkAttr(h)}>${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}${x.allDay.map((ev) => card(ev, x.key)).join("")}</div>` : ""}
         <div class="wktl" style="${col};grid-row:3" data-a="day" data-day="${x.key}">${timed}${now ? `<div class="now" hidden></div>` : ""}</div>`;
     });
     const nowAll = days.some((x) => x.key === today) ? `<div class="wknow" style="grid-column:2 / -1;grid-row:3"><div class="nowall" hidden></div></div>` : "";
@@ -1657,7 +1702,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const timed = evs.filter((ev) => !allDay.includes(ev));
     const [h0, h1] = this._hourRange(timed);
     const top = (allDay.length || hol.length)
-      ? `<div class="dall">${hol.map((h) => `<span class="hol big">${esc(h.emoji)} ${esc(h.name)}</span>`).join("")}${allDay.map((ev) => this._chip(ev, key)).join("")}</div>`
+      ? `<div class="dall">${hol.map((h) => `<span class="hol big${h.brk ? " brk" : ""}"${this._brkAttr(h)}>${esc(h.emoji)} ${esc(h.name)}</span>`).join("")}${allDay.map((ev) => this._chip(ev, key)).join("")}</div>`
       : "";
     const heads = columns.length > 1 || columns[0].m
       ? `<div class="dheads"><div class="gut"></div>${columns.map((col) => `<div class="dhead">${col.m ? this._avatar(col.m, 26) : `<span class="av" style="--c:var(--fc-accent);--s:26px"><ha-icon icon="mdi:home-heart"></ha-icon></span>`}<span>${esc(col.name)}</span></div>`).join("")}</div>`
@@ -1716,7 +1761,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const day = ymd(this._cursor);
     const date = this._cursor;
     const done = this._data.completions[day] || {};
-    const due = this._data.chores.filter((c) => choreDue(c, date));
+    const due = this._data.chores.filter((c) => this._choreActive(c, date));
+    // chores resting today for a school break or vacation (of the people shown)
+    const resting = this._data.chores.filter((c) => choreDue(c, date) && !due.includes(c) && this._shown(c.member || ""));
+    const brks = [...new Set(this._breaksOn(day).map((b) => `${b.emoji || BREAK_KINDS[b.kind]?.[1] || "🎒"} ${b.title}`))];
+    const banner = brks.length ? `<div class="brkbar"><b>${esc(brks.join(" · "))}</b>${resting.length ? `<span>${resting.length} chore${resting.length > 1 ? "s" : ""} resting: ${esc([...new Set(resting.map((c) => c.title))].join(", "))}</span>` : ""}</div>` : "";
     const cols = this._members().filter((m) => this._shown(m.id)).map((m) => ({ id: m.id, name: m.name, m }));
     if ((due.some((c) => !c.member) || !this._members().length) && this._shown("")) cols.push({ id: "", name: "Anyone", m: null });
     if (!cols.length) return this._toolbar(title, this._choreSwitch()) + `<div class="empty"><ha-icon icon="mdi:account-off-outline"></ha-icon><p>Everyone is switched off.<br>Tap a person at the top to show their chores.</p></div>`;
@@ -1738,12 +1787,65 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             <button class="ib mini" data-a="edit-chore" data-id="${esc(c.id)}" title="Edit"><ha-icon icon="mdi:pencil"></ha-icon></button></div>`).join("") || `<div class="none">No chores</div>`}
       </div>`;
     }).join("");
-    return this._toolbar(title, this._choreSwitch()) + `<div class="chores scroll">${body}</div>`;
+    return this._toolbar(title, this._choreSwitch()) + banner + `<div class="chores scroll">${body}</div>`;
+  }
+
+  /** "Every day", "Mon, Wed", "Monthly on the 15th", "Once · Dec 12". */
+  _choreWhen(c) {
+    const r = c.repeat || {};
+    if (r.type === "weekdays") return "Weekdays";
+    if (r.type === "weekly") {
+      const names = this._dayNames("short");
+      return (r.days?.length ? r.days : [0]).map((n) => names[(n + 1) % 7]).join(", ");
+    }
+    if (r.type === "monthly") return `Monthly on day ${r.day || 1}`;
+    if (r.type === "once") return `Once · ${this._fmt(parseYmd(r.date), { month: "short", day: "numeric", year: r.date?.slice(0, 4) === String(new Date().getFullYear()) ? undefined : "numeric" })}`;
+    return "Every day";
+  }
+
+  /** All chores, grouped (one row per chore, with everyone it's assigned to), to find and edit them. */
+  _choreListHtml() {
+    const bar = `<div class="bar"><div class="nav"><h2>All chores</h2></div>${this._choreSwitch()}</div>`;
+    const groups = new Map();
+    for (const c of this._data.chores || []) {
+      const k = this._choreKey(c);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(c);
+    }
+    const today = this._today();
+    const rows = [...groups.values()].filter((g) => g.some((c) => this._shown(c.member || "")));
+    if (!rows.length) return bar + `<div class="empty"><ha-icon icon="mdi:broom"></ha-icon><p>No chores yet.<br>Tap <b>+</b> to add one.</p></div>`;
+    const sections = [
+      ["Every day", (c) => !c.repeat?.type || c.repeat.type === "daily"],
+      ["Weekdays", (c) => c.repeat?.type === "weekdays"],
+      ["Certain days", (c) => c.repeat?.type === "weekly"],
+      ["Monthly", (c) => c.repeat?.type === "monthly"],
+      ["Coming up once", (c) => c.repeat?.type === "once" && c.repeat.date >= today],
+      ["Done once (past)", (c) => c.repeat?.type === "once" && c.repeat.date < today],
+    ];
+    const pause = Object.fromEntries(CHORE_PAUSES);
+    const html = sections.map(([label, test]) => {
+      const list = rows.filter((g) => test(g[0])).sort((a, b) => a[0].title.localeCompare(b[0].title));
+      if (!list.length) return "";
+      return `<div class="clsec"><div class="slabel">${esc(label)} <small>${list.length}</small></div>${list.map((g) => {
+        const c = g[0];
+        const people = g.map((x) => this._member(x.member)).filter(Boolean);
+        const anyone = g.some((x) => !x.member);
+        const meta = [this._choreWhen(c), c.time ? TIMES.find(([k]) => k === c.time)?.[1] : "", c.pause ? pause[c.pause] : ""].filter(Boolean).join(" · ");
+        return `<div class="clrow ${label.startsWith("Done") ? "past" : ""}" data-a="edit-chore" data-id="${esc(c.id)}">
+          <span class="ce">${esc(c.emoji || "✔️")}</span>
+          <span class="cn"><b>${esc(c.title)}</b><small>${esc(meta)}</small></span>
+          <span class="clwho">${people.map((m) => this._avatar(m, 26)).join("")}${anyone ? `<span class="av" style="--c:var(--fc-accent);--s:26px" title="Anyone"><ha-icon icon="mdi:account-group"></ha-icon></span>` : ""}</span>
+          <span class="cs">${"⭐".repeat(Math.min(c.stars || 1, 5))}</span>
+          <ha-icon class="clgo" icon="mdi:chevron-right"></ha-icon></div>`;
+      }).join("")}</div>`;
+    }).join("");
+    return bar + `<div class="clist scroll">${html}</div>`;
   }
 
   _choreSwitch() {
     const mode = this._choreMode || "chores";
-    return `<div class="views">${[["chores", "Chores"], ["rewards", "Rewards"]].map(([k, l]) => `<button class="${mode === k ? "on" : ""}" data-a="chore-mode" data-v="${k}">${l}</button>`).join("")}</div>`;
+    return `<div class="views">${[["chores", "Today"], ["list", "All chores"], ["rewards", "Rewards"]].map(([k, l]) => `<button class="${mode === k ? "on" : ""}" data-a="chore-mode" data-v="${k}">${l}</button>`).join("")}</div>`;
   }
 
   /* ---------- rewards ---------- */
@@ -2226,7 +2328,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const now = new Date();
     const day = this._today();
     const done = this._data.completions?.[day] || {};
-    const due = (this._data.chores || []).filter((c) => choreDue(c, now));
+    const due = (this._data.chores || []).filter((c) => this._choreActive(c, now));
     const groups = [...this._members().map((m) => ({ id: m.id, m })), { id: "", m: null }].filter((g) => this._shown(g.id));
     const order = { morning: 0, afternoon: 1, evening: 2, "": 3 };
     const rows = groups.map(({ id, m }) => {
@@ -2628,6 +2730,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         break;
       }
       case "event": this._openDetails(this._events[Number(d.i)]); break;
+      case "edit-break": {
+        const b = (this._data?.breaks || []).find((x) => x.id === d.id);
+        if (b) this._guard("chores").then((ok) => ok && this._openBreak(b));
+        break;
+      }
       case "fab":
         if (this._tab === "doodles") { this._askSender(); break; }
         if (this._tab === "chores" && this._choreMode === "rewards") this._guard("rewards").then((ok) => ok && this._openReward());
@@ -2857,7 +2964,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   /** Keep typed calendar fields when the calendar form re-renders. */
   _keepSrc() {
     const f = this._readForm();
-    Object.assign(f.src, { name: f.s_name ?? f.src.name, entity: f.s_entity || f.src.entity, show: f.s_show === undefined ? f.src.show : !!f.s_show });
+    Object.assign(f.src, { name: f.s_name ?? f.src.name, entity: f.s_entity || f.src.entity, show: f.s_show === undefined ? f.src.show : !!f.s_show, breaks: f.s_breaks === undefined ? f.src.breaks : !!f.s_breaks });
   }
 
   _head(title, extra = "") {
@@ -2997,6 +3104,18 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       }
       case "pick-stars": this._readForm(); f.stars = Number(d.v); this._renderForm(); return;
       case "save-event": return this._saveEvent();
+      case "ev-kind": {
+        this._readForm();
+        f.kind = d.v;
+        if (f.kind && f.edate < f.sdate) f.edate = f.sdate;
+        this._renderForm();
+        return;
+      }
+      case "delete-break":
+        if (!confirm(`Delete "${f.title}"?`)) return;
+        await this._call("break/delete", { id: f.breakId }).catch(() => {});
+        this._closeDialog();
+        return;
       case "delete-event": return this._deleteEvent();
       case "scope": return this._applyScope(d.v);
       case "edit-event": this._openEvent({ edit: this._events[Number(d.i)] }); return;
@@ -3023,11 +3142,13 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         await this._call("reward/delete", { id: f.id }).catch(() => {});
         this._closeDialog();
         return;
-      case "delete-chore":
-        if (!confirm(`Delete the chore "${f.title}"?`)) return;
-        await this._call("chore/delete", { id: f.id }).catch(() => {});
+      case "delete-chore": {
+        const ids = Object.values(f.byMember || {});
+        if (!confirm(ids.length > 1 ? `Delete the chore "${f.title}" for all ${ids.length} people?` : `Delete the chore "${f.title}"?`)) return;
+        for (const id of ids.length ? ids : [f.id]) await this._call("chore/delete", { id }).catch(() => {});
         this._closeDialog();
         return;
+      }
       case "edit-member": {
         this._readForm();
         const cals = this._allSources().filter((x) => (x.members || []).includes(d.id)).map((x) => x.entity);
@@ -3142,7 +3263,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "src-color": this._keepSrc(); f.src.color = d.v; this._renderForm(); return;
       case "save-src": {
         this._readForm();
-        const src = { entity: f.src.isNew ? f.s_entity : f.src.entity, name: f.s_name, color: f.src.color, members: f.src.members || [], show: f.s_show === undefined ? !!f.src.show : !!f.s_show };
+        const src = { entity: f.src.isNew ? f.s_entity : f.src.entity, name: f.s_name, color: f.src.color, members: f.src.members || [], show: f.s_show === undefined ? !!f.src.show : !!f.s_show, breaks: f.s_breaks === undefined ? !!f.src.breaks : !!f.s_breaks };
         if (!src.entity) return;
         try { await this._call("source/save", { source: src }); f.src = null; this._extKey = ""; } catch { return; }
         setTimeout(() => this._renderForm(), 400);
@@ -3256,7 +3377,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const evs = this._eventsOn(day);
     const hol = this._holidays(day);
     const html = this._head(this._fmt(d, { weekday: "long", month: "long", day: "numeric" }))
-      + `<div class="db">${hol.map((h) => `<div class="hol big">${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}
+      + `<div class="db">${hol.map((h) => `<div class="hol big${h.brk ? " brk" : ""}"${this._brkAttr(h)}>${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}
         ${evs.map((ev) => {
           const color = this._color(ev);
           const when = ev.all_day ? "All day" : `${this._time(parseWhen(ev.start))} – ${this._time(parseWhen(ev.end))}`;
@@ -3454,8 +3575,55 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       <span class="cdot"><ha-icon icon="${c.icon}"></ha-icon></span><span><b>${esc(c.name)}</b><small>${esc(c.sub)}</small></span>${on.has(c.entity) ? `<ha-icon class="tick" icon="mdi:check-circle"></ha-icon>` : ""}</button>`).join("")}</div>`;
   }
 
+  /** Event, school break or vacation: the type pills at the top of a new event. */
+  _kindRow() {
+    const f = this._form;
+    if (f.id) return ""; // an existing calendar event stays an event
+    const kinds = [["", "📅", "Event"], ...Object.entries(BREAK_KINDS).map(([k, [l, e]]) => [k, e, l])].filter(([k]) => !f.breakId || k);
+    return `<div class="row kinds">${kinds.map(([k, e, l]) => `<button type="button" class="pill ${(f.kind || "") === k ? "on" : ""}" data-a="ev-kind" data-v="${k}">${e} ${esc(l)}</button>`).join("")}</div>`;
+  }
+
+  /** A school break or vacation: title, who, from-to. Chores can rest on these days. */
+  _breakForm() {
+    const f = this._form;
+    const [label] = BREAK_KINDS[f.kind] || BREAK_KINDS.school;
+    const paused = (this._data?.chores || []).filter((c) => c.pause && c.pause !== "only").length;
+    const html = this._head(f.breakId ? `Edit ${label.toLowerCase()}` : `New ${label.toLowerCase()}`) + `<form class="db form" onsubmit="return false">
+      ${this._kindRow()}
+      <div class="row titlerow">${this._emojiPicker(EMOJIS, f.emoji)}<input name="title" class="big" placeholder="${f.kind === "vacation" ? "e.g. Beach trip" : "e.g. Winter break"}" value="${esc(f.title)}" autofocus autocomplete="off"></div>
+      <div class="sec">Who</div>${this._whoPicker(f.members)}
+      <div class="hint">${f.members.length ? "Only their chores rest." : "Family = everyone's chores rest."}</div>
+      <div class="row when"><span class="lbl">From</span><input type="date" name="sdate" value="${esc(f.sdate)}"></div>
+      <div class="row when"><span class="lbl">Until</span><input type="date" name="edate" value="${esc(f.edate)}"></div>
+      <div class="hint">${f.kind === "vacation"
+        ? "Chores set to rest on vacations (or on school breaks and vacations) are paused on these days."
+        : "Chores set to rest on school breaks (like homework) are paused on these days; chores set to <i>Only on school breaks</i> show up."}
+        ${paused ? "" : " Choose that per chore: edit a chore → <i>On breaks</i>."} Shown on the calendar, kept in the Family Calendar.</div>
+      <div class="err" hidden></div>
+    </form>
+    <div class="df">${f.breakId ? `<button class="pill danger" data-a="delete-break"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button>` : ""}<span class="grow"></span><button class="pill" data-a="close">Cancel</button><button class="pill primary" data-a="save-event"><ha-icon icon="mdi:check"></ha-icon>Save</button></div>`;
+    this._showDialog(html, true);
+  }
+
+  _openBreak(b) {
+    this._form = { type: "event", kind: b.kind || "school", breakId: b.id, title: b.title, emoji: b.emoji || "", members: [...(b.members || [])], sdate: b.start, edate: b.end, copies: [] };
+    this._dlgFocused = false;
+    this._breakForm();
+  }
+
+  async _saveBreak() {
+    const f = this._readForm();
+    const start = f.sdate, end = f.edate && f.edate >= f.sdate ? f.edate : f.sdate;
+    if (!start) return this._formError("Please pick the first day.");
+    try {
+      await this._call("break/save", { break: { id: f.breakId || null, title: String(f.title || "").trim(), emoji: f.emoji, kind: f.kind, start, end, members: f.members } });
+      this._closeDialog();
+    } catch (err) { this._formError(err?.message || String(err)); }
+  }
+
   _eventForm() {
     const f = this._form;
+    if (f.kind) return this._breakForm();
     const names = this._dayNames("narrow");
     const fd = this._firstDay();
     const isEdit = !!f.id;
@@ -3472,6 +3640,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ${f.freq === "weekly" || f.freq === "biweekly" ? `<div class="row days">${[...Array(7)].map((_, i) => { const n = (i + fd) % 7; return `<button type="button" class="dchip ${f.days.includes(n) ? "on" : ""}" data-a="pick-day" data-v="${n}">${esc(names[n])}</button>`; }).join("")}</div>` : ""}
       ${f.freq !== "none" ? `<div class="row"><span class="lbl">Until</span><input type="date" name="until" value="${esc(f.until)}"><span class="hint">empty = forever</span></div>` : ""}`;
     const html = this._head(title) + `<form class="db form" onsubmit="return false">
+      ${this._kindRow()}
       <div class="row titlerow">${this._emojiPicker(EMOJIS, f.emoji)}<input name="title" class="big" placeholder="Add a title" value="${esc(f.title)}" autofocus autocomplete="off"></div>
       <div class="sec">Who</div>${this._whoPicker(f.members)}${this._copyHint(f.members)}
       ${multiOpts}
@@ -3514,6 +3683,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   async _saveEvent() {
     const f = this._form;
+    if (f.kind) return this._saveBreak();
     let payloads;
     try { payloads = this._eventPayloads(); } catch (err) { return this._formError(String(err)); }
     if (!payloads[0].title) return this._formError("Please add a title.");
@@ -3646,10 +3816,37 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /* ---------- chore editor ---------- */
 
+  /** Chores given to several people are one chore per person; these share a group (older ones: the same settings). */
+  _choreKey(c) {
+    return c.group || `old:${c.title}|${c.emoji || ""}|${JSON.stringify(c.repeat || {})}|${c.time || ""}|${c.stars || 1}|${c.pause || ""}`;
+  }
+
+  _choreGroup(chore) {
+    const key = this._choreKey(chore);
+    return (this._data?.chores || []).filter((c) => this._choreKey(c) === key);
+  }
+
+  /** What makes a chore the same chore (to tell "only people removed" from "changed"). */
+  _choreSig(f) {
+    return JSON.stringify([String(f.title || "").trim(), f.emoji || "", f.kind, f.kind === "weekly" ? [...f.days].sort() : "", f.kind === "once" ? f.date : "", f.kind === "monthly" ? Number(f.mday) : "", f.time || "", Number(f.stars) || 1, f.pause || ""]);
+  }
+
   _openChore(chore = null) {
-    this._form = chore
-      ? { type: "chore", id: chore.id, title: chore.title, emoji: chore.emoji || "", members: chore.member ? [chore.member] : [], kind: chore.repeat?.type || "daily", days: chore.repeat?.days || [this._cursor.getDay() === 0 ? 6 : this._cursor.getDay() - 1], date: chore.repeat?.date || ymd(this._cursor), time: chore.time || "", stars: chore.stars || 1 }
-      : { type: "chore", id: null, title: "", emoji: "", members: [], kind: "daily", days: [this._cursor.getDay() === 0 ? 6 : this._cursor.getDay() - 1], date: ymd(this._cursor), time: "", stars: 1 };
+    const wd = this._cursor.getDay() === 0 ? 6 : this._cursor.getDay() - 1;
+    if (!chore) {
+      this._form = { type: "chore", id: null, title: "", emoji: "", members: [], kind: "daily", days: [wd], date: ymd(this._cursor), mday: this._cursor.getDate(), time: "", stars: 1, pause: "", byMember: {} };
+    } else {
+      const group = this._choreGroup(chore);
+      const r = chore.repeat || {};
+      this._form = {
+        type: "chore", id: chore.id, title: chore.title, emoji: chore.emoji || "",
+        members: group.some((c) => !c.member) ? [] : group.map((c) => c.member),
+        kind: r.type || "daily", days: r.days || [wd], date: r.date || ymd(this._cursor), mday: r.day || this._cursor.getDate(),
+        time: chore.time || "", stars: chore.stars || 1, pause: chore.pause || "",
+        group: chore.group || "", byMember: Object.fromEntries(group.map((c) => [c.member || "", c.id])),
+      };
+      this._form.orig = this._choreSig(this._form);
+    }
     this._dlgFocused = false;
     this._choreForm();
   }
@@ -3658,14 +3855,23 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const f = this._form;
     // Chore weekdays are Monday-based (0 = Monday), like Python.
     const names = this._dayNames("narrow");
+    const before = Object.keys(f.byMember || {});
+    const who = f.members.length ? f.members : [""];
+    const removed = before.filter((m) => !who.includes(m)).map((m) => this._member(m)?.name || "Anyone");
+    const whoHint = removed.length
+      ? `Saving takes it away from ${esc(removed.join(" and "))}. If you also change something, ${esc(removed.join(" and "))} keep${removed.length > 1 ? "" : "s"} the chore as it was, and the changed one becomes a new chore for the people picked.`
+      : f.members.length > 1 ? `One chore for each of them (${f.members.length}), so everyone checks off and earns stars on their own. Changes apply to all of them.` : f.members.length ? "" : "Nobody picked = anyone can do it.";
     const html = this._head(f.id ? "Edit chore" : "New chore") + `<form class="db form" onsubmit="return false">
       <div class="row titlerow">${this._emojiPicker(CHORE_EMOJIS, f.emoji)}<input name="title" class="big" placeholder="e.g. Make your bed" value="${esc(f.title)}" autofocus autocomplete="off"></div>
       <div class="sec">Who</div>${this._memberPicker(f.members, false, true)}
-      <div class="hint">${f.members.length > 1 ? `Saves this chore for each of them (${f.members.length} chores), so everyone checks off and earns stars on their own.` : f.members.length ? "" : "Nobody picked = anyone can do it."}</div>
-      <div class="row"><span class="lbl">Repeat</span><select name="kind">${[["daily", "Every day"], ["weekdays", "Weekdays"], ["weekly", "On certain days"], ["once", "Just once"]].map(([k, l]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="hint ${removed.length ? "warnhint" : ""}">${whoHint}</div>
+      <div class="row"><span class="lbl">Repeat</span><select name="kind">${CHORE_REPEATS.map(([k, l]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       ${f.kind === "weekly" ? `<div class="row days">${[0, 1, 2, 3, 4, 5, 6].map((n) => `<button type="button" class="dchip ${f.days.includes(n) ? "on" : ""}" data-a="pick-day" data-v="${n}">${esc(names[(n + 1) % 7])}</button>`).join("")}</div>` : ""}
+      ${f.kind === "monthly" ? `<div class="row"><span class="lbl">On day</span><select name="mday">${[...Array(31)].map((_, i) => `<option value="${i + 1}" ${Number(f.mday) === i + 1 ? "selected" : ""}>${i + 1}${i + 1 >= 29 ? " (or the last day)" : ""}</option>`).join("")}</select></div>` : ""}
       ${f.kind === "once" ? `<div class="row"><span class="lbl">On</span><input type="date" name="date" value="${esc(f.date)}"></div>` : ""}
       <div class="row"><span class="lbl">When</span><select name="time">${TIMES.map(([k, l]) => `<option value="${k}" ${f.time === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="row"><span class="lbl">On breaks</span><select name="pause">${CHORE_PAUSES.map(([k, l]) => `<option value="${k}" ${f.pause === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="hint">School breaks and vacations come from the calendar (New event → School break / Vacation) and from school calendars with <i>Use its breaks for chores</i> on.</div>
       <div class="row"><span class="lbl">Stars</span><span class="starpick">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="${n <= f.stars ? "on" : ""}" data-a="pick-stars" data-v="${n}">⭐</button>`).join("")}</span></div>
       <div class="err" hidden></div></form>
       <div class="df">${f.id ? `<button class="pill danger" data-a="delete-chore"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button>` : ""}<span class="grow"></span><button class="pill" data-a="close">Cancel</button><button class="pill primary" data-a="save-chore"><ha-icon icon="mdi:check"></ha-icon>Save</button></div>`;
@@ -3675,12 +3881,25 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   async _saveChore() {
     const f = this._readForm();
     if (!f.title.trim()) return this._formError("Please name the chore.");
-    const base = { title: f.title.trim(), emoji: f.emoji, stars: f.stars, time: f.time, repeat: { type: f.kind, days: f.days, date: f.date } };
-    // One chore per person: the edited chore keeps the first one, the others get a copy.
+    const base = { title: f.title.trim(), emoji: f.emoji, stars: f.stars, time: f.time, pause: f.pause || "", repeat: { type: f.kind, days: f.days, date: f.date, day: Number(f.mday) || 1 } };
+    // one chore per person; the copies share a group
     const who = f.members.length ? f.members : [""];
+    const before = f.byMember || {};
+    const removed = Object.keys(before).filter((m) => !who.includes(m));
+    const save = (member, id, group) => this._call("chore/save", { chore: { ...base, id: id || null, member, group } });
     try {
-      for (const [n, member] of who.entries()) {
-        await this._call("chore/save", { chore: { ...base, id: n === 0 ? f.id : null, member } });
+      if (f.id && removed.length && this._choreSig(f) !== f.orig) {
+        // people removed AND something changed: the others keep the chore as it was,
+        // the picked people get the changed one as a new chore (their own copies keep their history)
+        const group = who.length > 1 ? newGroupId() : "";
+        for (const m of who) await save(m, before[m], group);
+        const names = (ids) => ids.map((m) => this._member(m)?.name || "Anyone").join(", ");
+        this._toast(`New chore for ${names(who)} · ${names(removed)} keep${removed.length > 1 ? "" : "s"} the old one`, 6000);
+      } else {
+        // a new chore, a change for everyone, or people only added/removed
+        const group = who.length > 1 ? f.group || newGroupId() : "";
+        for (const m of removed) await this._call("chore/delete", { id: before[m] });
+        for (const m of who) await save(m, before[m], group);
       }
       this._closeDialog();
     } catch (err) {
@@ -4027,6 +4246,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           ? `<div class="hint">This is ${esc(this._srcOwner(x))}'s calendar: its events show as theirs (their color, their pill filter, their Day column) and their events are saved here. It is not shown as a calendar of its own.</div>`
           : `<div class="row"><label class="tog"><input type="checkbox" name="s_show" ${x.show ? "checked" : ""}><span></span>Show on the calendar</label></div>
              <div class="hint">Off = not used at all. On = its events show (in this color) and it can be switched on/off in the view menu.</div>`}
+        <div class="sec">School breaks</div>
+        <div class="row"><label class="tog"><input type="checkbox" name="s_breaks" ${x.breaks ? "checked" : ""}><span></span>Use its breaks for chores</label></div>
+        <div class="hint">All-day events like "Winter Break", "Spring Break", "No School" or "Teacher Workday" count as school breaks${(x.members || []).length ? ` for ${esc(this._srcOwner(x))}` : " for everyone"}: chores set to rest on school breaks are paused on those days. Good for a school calendar.</div>
       </form>
       <div class="df">${x.stored ? `<button class="pill" data-a="delete-src" title="Forget your name, color and owner for this calendar"><ha-icon icon="mdi:restore"></ha-icon>Reset</button>` : ""}<span class="grow"></span><button class="pill" data-a="cancel-src">Back</button><button class="pill primary" data-a="save-src"><ha-icon icon="mdi:check"></ha-icon>Save</button></div>`;
     } else if (f.edit) {
@@ -4285,7 +4507,35 @@ export function choreDue(chore, date) {
   if (r.type === "once") return r.date === day;
   if (r.type === "weekdays") return wd < 5;
   if (r.type === "weekly") return (r.days && r.days.length ? r.days : [0]).includes(wd);
+  if (r.type === "monthly") {
+    // on that day of the month; the 31st falls on the last day of shorter months
+    const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    return date.getDate() === Math.min(Number(r.day) || 1, last);
+  }
   return true;
+}
+
+// Words in a calendar event's title that mean "no school" (same as breaks.py).
+const BREAK_WORDS = /\b(break|vacation|holidays?|no school|school closed|recess|day off|teacher work ?day|inservice|in-service|staff development|ferien|vacances|vacaciones|vakantie)\b/i;
+export function isBreakTitle(title) {
+  return BREAK_WORDS.test(title || "");
+}
+
+/** Kinds of break ("school", "vacation") a member has on a day; "" member = a chore for anyone. */
+export function breakKinds(day, member, breaks) {
+  const out = new Set();
+  for (const b of breaks || []) {
+    if (b.start <= day && day <= b.end && (!b.members?.length || !member || b.members.includes(member))) out.add(b.kind || "school");
+  }
+  return out;
+}
+
+/** Does a chore with this pause rest on a day with these kinds of break? (see breaks.py) */
+export function chorePaused(pause, kinds) {
+  if (pause === "school") return kinds.size > 0;
+  if (pause === "vacation") return kinds.has("vacation");
+  if (pause === "only") return !kinds.has("school") || kinds.has("vacation");
+  return false;
 }
 
 // The add-item form inside the card.
@@ -4443,6 +4693,27 @@ ha-card.is-panel { border-radius:0; }
 .today .n { background:var(--fc-accent); color:#fff; }
 .hol { font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--fc-muted); }
 .hol em { font-style:normal; margin-left:3px; }
+.row.kinds { flex-wrap:wrap; gap:6px; }
+.brkbar { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin:0 12px 10px; padding:8px 14px; border-radius:14px; background:color-mix(in srgb, #f5b942 20%, var(--fc-tint)); font-size:14px; }
+.brkbar span { color:var(--fc-muted); }
+.clist { flex:1; min-height:0; overflow:auto; padding:0 12px 90px; }
+.clsec { margin-bottom:14px; }
+.clsec .slabel small { color:var(--fc-muted); font-weight:400; margin-left:4px; }
+.clrow { display:flex; align-items:center; gap:12px; padding:10px 14px; margin-top:6px; border-radius:14px; background:var(--fc-tint); cursor:pointer; }
+.clrow:hover { background:var(--fc-soft); }
+.clrow.past { opacity:.55; }
+.clrow .ce { font-size:22px; width:28px; text-align:center; }
+.clrow .cn { flex:1; min-width:0; display:flex; flex-direction:column; }
+.clrow .cn b { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.clrow .cn small { color:var(--fc-muted); font-size:13px; text-transform:none; }
+.clwho { display:flex; gap:2px; flex-wrap:wrap; justify-content:flex-end; }
+.clrow .cs { font-size:12px; white-space:nowrap; }
+.clgo { color:var(--fc-muted); --mdc-icon-size:20px; }
+.row.kinds .pill.on { background:var(--fc-accent); color:#fff; }
+.hol.brk, .whol.brk { cursor:pointer; color:var(--fc-text); }
+.hol.big.brk { background:color-mix(in srgb, #f5b942 24%, var(--fc-soft)); }
+.cell.onbreak, .wkbg.onbreak { background-image:repeating-linear-gradient(135deg, color-mix(in srgb, #f5b942 6%, transparent) 0 8px, transparent 8px 22px); }
+.whol.brk { border-radius:8px; background:color-mix(in srgb, #f5b942 22%, transparent); padding:2px 6px; }
 .hol.big { font-size:14px; display:inline-block; padding:3px 10px; background:var(--fc-soft); border-radius:999px; color:var(--fc-text); margin:0 6px 6px 0; }
 .evs { display:flex; flex-direction:column; gap:2px; min-height:0; }
 .chip { font-size:12px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-radius:6px; padding:1px 6px; cursor:pointer; }

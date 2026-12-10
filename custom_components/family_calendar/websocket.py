@@ -38,6 +38,8 @@ ACTION_LOCK = {
     "chores/test": "settings",
     "chore/save": "chores",
     "chore/delete": "chores",
+    "break/save": "chores",
+    "break/delete": "chores",
     "reward/save": "rewards",
     "reward/delete": "rewards",
     "reward/undo": "rewards",
@@ -138,6 +140,10 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
             return await data.save_chore(p.get("chore") or {})
         case "chore/delete":
             return await data.delete_chore(p.get("id", ""))
+        case "break/save":
+            return await data.save_break(p.get("break") or {})
+        case "break/delete":
+            return await data.delete_break(p.get("id", ""))
         case "chore/toggle":
             return await data.toggle_chore(p.get("id", ""), p.get("date", ""), p.get("by"), p.get("done"))
         case "settings/save":

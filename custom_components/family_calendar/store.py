@@ -22,6 +22,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import recurrence as rec
+from .breaks import PAUSES, clean_break, is_break_title, kinds_on, paused
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
 from .doodles import GALLERY, DoodleFiles, notify_targets
 from .devices import hass_phones_by_user
@@ -108,6 +109,8 @@ def _default() -> dict[str, Any]:
         "todo_sources": [],
         # Chores kids ticked off since the last summary to the parents (see chorenotify.py).
         "chore_queue": [],
+        # School breaks and vacations (see breaks.py): {id: break}.
+        "breaks": {},
         # Who a to-do item is for: {todo entity: {item uid: [member ids]}}.
         "todo_who": {},
         # family_calendar: an HA calendar (e.g. Google) that holds the family events instead of HA.
@@ -140,6 +143,8 @@ class FamilyData:
         self._bad_pins = 0
         self._pin_wait_until = 0.0
         self._plan: tuple = ()
+        # breaks found in calendars with "breaks" on (school calendars), for the next days
+        self.cal_breaks: list[dict[str, Any]] = []
 
     async def async_load(self) -> None:
         stored = await self._store.async_load()
@@ -418,12 +423,17 @@ class FamilyData:
             chore = {"id": _new_id(), "since": dt_util.now().date().isoformat()}
             self.data["chores"][chore["id"]] = chore
         repeat_raw = raw.get("repeat") or {}
-        kind = repeat_raw.get("type") if repeat_raw.get("type") in ("daily", "weekdays", "weekly", "once") else "daily"
+        kind = repeat_raw.get("type") if repeat_raw.get("type") in ("daily", "weekdays", "weekly", "monthly", "once") else "daily"
         repeat: dict[str, Any] = {"type": kind}
         if kind == "weekly":
             repeat["days"] = sorted({int(d) for d in repeat_raw.get("days") or [] if str(d).isdigit() and 0 <= int(d) <= 6}) or [0]
         if kind == "once":
             repeat["date"] = _date(repeat_raw.get("date") or dt_util.now().date().isoformat(), "date")
+        if kind == "monthly":
+            try:
+                repeat["day"] = max(1, min(31, int(repeat_raw.get("day") or dt_util.now().day)))
+            except (TypeError, ValueError):
+                repeat["day"] = 1
         member = raw.get("member") or ""
         chore.update(
             {
@@ -433,10 +443,72 @@ class FamilyData:
                 "repeat": repeat,
                 "stars": max(0, min(10, int(raw.get("stars") or 1))),
                 "time": raw.get("time") if raw.get("time") in ("morning", "afternoon", "evening") else "",
+                # the same chore for several people: their copies share a group
+                "group": _text(raw.get("group"), 40),
+                # rests on school breaks / vacations (see breaks.py)
+                "pause": raw.get("pause") if raw.get("pause") in PAUSES else "",
             }
         )
         await self._commit("chores")
         return chore
+
+    # ------------------------------------------------------------ breaks
+
+    async def save_break(self, raw: dict[str, Any]) -> dict[str, Any]:
+        try:
+            clean = clean_break(raw, (m["id"] for m in self.members))
+        except ValueError as err:
+            raise FamilyError(str(err)) from err
+        item = self.data["breaks"].get(raw.get("id") or "")
+        if item is None:
+            item = {"id": _new_id()}
+            self.data["breaks"][item["id"]] = item
+        item.update(clean)
+        await self._commit("breaks")
+        return item
+
+    async def delete_break(self, break_id: str) -> None:
+        if self.data["breaks"].pop(break_id, None) is None:
+            raise FamilyError("Unknown break")
+        await self._commit("breaks")
+
+    def all_breaks(self) -> list[dict[str, Any]]:
+        return [*self.data["breaks"].values(), *self.cal_breaks]
+
+    def chore_active(self, chore: dict[str, Any], day: date) -> bool:
+        """Due on that day and not resting for a school break or vacation."""
+        if not rec.chore_due(chore, day):
+            return False
+        pause = chore.get("pause") or ""
+        return not pause or not paused(pause, kinds_on(day.isoformat(), chore.get("member") or "", self.all_breaks()))
+
+    async def async_refresh_cal_breaks(self) -> None:
+        """Breaks in calendars with "breaks" on: all-day events like "Winter Break" or "No School"."""
+        found: list[dict[str, Any]] = []
+        today = dt_util.now().date()
+        for src in self.sources:
+            if not src.get("breaks") or not self.hass.states.get(src["entity"]):
+                continue
+            try:
+                res = await self.hass.services.async_call(
+                    "calendar", "get_events",
+                    {"start_date_time": dt_util.start_of_local_day(today - timedelta(days=1)).isoformat(),
+                     "end_date_time": dt_util.start_of_local_day(today + timedelta(days=3)).isoformat()},
+                    target={"entity_id": src["entity"]}, blocking=True, return_response=True,
+                )
+            except Exception as err:  # noqa: BLE001 - a calendar that fails must not stop the rest
+                _LOGGER.debug("Breaks from %s: %s", src["entity"], err)
+                continue
+            for ev in (res or {}).get(src["entity"], {}).get("events", []):
+                start, end = str(ev.get("start") or ""), str(ev.get("end") or "")
+                if "T" in start or not is_break_title(ev.get("summary") or ""):
+                    continue  # only all-day events count
+                last = (rec.parse_date(end) - timedelta(days=1)).isoformat() if end > start else start
+                found.append({"title": ev.get("summary") or "", "kind": "school", "start": start, "end": last, "members": list(src.get("members") or [])})
+        if found != self.cal_breaks:
+            self.cal_breaks = found
+            self.rev += 1
+            async_dispatcher_send(self.hass, SIGNAL_UPDATED, {"rev": self.rev, "kind": "breaks"})
 
     async def delete_chore(self, chore_id: str) -> None:
         if self.data["chores"].pop(chore_id, None) is None:
@@ -512,7 +584,7 @@ class FamilyData:
         return ""
 
     def chores_on(self, day: date) -> list[dict[str, Any]]:
-        return [c for c in self.data["chores"].values() if rec.chore_due(c, day)]
+        return [c for c in self.data["chores"].values() if self.chore_active(c, day)]
 
     def chore_summary(self, member_id: str, day: date) -> dict[str, Any]:
         """Chores of one member (own chores only) for a day, plus their stars."""
@@ -936,10 +1008,13 @@ class FamilyData:
                 "hidden": bool(raw.get("hidden")),
                 # calendars not linked to anyone only appear when switched on
                 "show": bool(raw.get("show", src.get("show", False))),
+                # events like "Winter Break" / "No School" in this calendar count as school breaks
+                "breaks": bool(raw.get("breaks", src.get("breaks", False))),
             }
         )
         src.pop("member", None)
         await self._commit("sources")
+        self.hass.async_create_task(self.async_refresh_cal_breaks())
         return src
 
     async def set_member_calendars(self, member_id: str, entities: list[str]) -> None:
@@ -1004,6 +1079,7 @@ class FamilyData:
             "redemptions": self.data["redemptions"][:30],
             "events": self.events_between(rng_s, rng_e),
             "chores": list(self.data["chores"].values()),
+            "breaks": list(self.data["breaks"].values()),
             "completions": {k: v for k, v in self.data["completions"].items() if start <= k < end},
             "todo_sources": self.todo_sources,
             "todo_who": self.data["todo_who"],

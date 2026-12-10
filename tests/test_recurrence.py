@@ -56,3 +56,11 @@ def test_chore_due():
     assert rec.chore_due({"repeat": {"type": "weekly", "days": [0, 2]}}, mon)
     assert not rec.chore_due({"repeat": {"type": "weekdays"}}, date(2026, 12, 12))
     assert not rec.chore_due({"since": "2026-12-08", "repeat": {"type": "daily"}}, mon)
+
+
+def test_chore_monthly():
+    monthly = {"repeat": {"type": "monthly", "day": 31}}
+    assert rec.chore_due(monthly, date(2027, 2, 28))
+    assert not rec.chore_due(monthly, date(2027, 2, 27))
+    assert rec.chore_due({"repeat": {"type": "monthly", "day": 15}}, date(2026, 12, 15))
+    assert rec.chore_due(monthly, date(2026, 12, 31))

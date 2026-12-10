@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  addDays, buildRRule, choreDue, daysBetween, describeRRule, easter, holidays, isContiguous, lastDay,
+  addDays, breakKinds, buildRRule, choreDue, chorePaused, isBreakTitle, daysBetween, describeRRule, easter, holidays, isContiguous, lastDay,
   doodlePoints, hourRange, newGroupId, layoutColumns, minutesOn, monthGrid, occursOn, parseWho, renderDoodle, withWho, parseRRule, parseWhen, parseYmd, startOfWeek, textOn, themeFor, ymd,
   MONTH_THEMES, THEMES,
 } from "../custom_components/family_calendar/frontend/family-calendar-card.js";
@@ -135,4 +135,27 @@ test("Who line links copies of one event", () => {
   assert.deepEqual(parseWho(line), { notes: "Bring towels", names: ["Alex", "Mia"], group: "k2p9x1" });
   assert.deepEqual(parseWho("👪 Who: Alex"), { notes: "", names: ["Alex"], group: "" });
   assert.match(newGroupId(), /^[a-z0-9]{4,10}$/);
+});
+
+test("monthly chores and school breaks", () => {
+  const monthly = (day) => ({ repeat: { type: "monthly", day } });
+  assert.ok(choreDue(monthly(15), new Date(2026, 11, 15)));
+  assert.ok(!choreDue(monthly(15), new Date(2026, 11, 16)));
+  assert.ok(choreDue(monthly(31), new Date(2027, 1, 28))); // the 31st falls on the last day of February
+  assert.ok(!choreDue(monthly(31), new Date(2027, 1, 27)));
+  assert.ok(isBreakTitle("Winter Break"));
+  assert.ok(isBreakTitle("No School - Teacher Workday"));
+  assert.ok(!isBreakTitle("Breakfast with Santa"));
+  const breaks = [
+    { start: "2026-12-21", end: "2027-01-01", kind: "school", members: ["kid"] },
+    { start: "2026-12-26", end: "2026-12-30", kind: "vacation", members: [] },
+  ];
+  assert.deepEqual([...breakKinds("2026-12-22", "kid", breaks)], ["school"]);
+  assert.deepEqual([...breakKinds("2026-12-22", "mom", breaks)], []);
+  assert.deepEqual([...breakKinds("2026-12-27", "kid", breaks)].sort(), ["school", "vacation"]);
+  const school = new Set(["school"]), away = new Set(["school", "vacation"]), none = new Set();
+  assert.ok(chorePaused("school", school) && chorePaused("school", away) && !chorePaused("school", none));
+  assert.ok(!chorePaused("vacation", school) && chorePaused("vacation", away));
+  assert.ok(!chorePaused("only", school) && chorePaused("only", none) && chorePaused("only", away));
+  assert.ok(!chorePaused("", away));
 });

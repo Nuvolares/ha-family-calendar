@@ -15,7 +15,7 @@ NEVER = {
     "settings/save", "member/save", "member/delete", "member/reorder", "member/calendars",
     "source/save", "source/delete", "todo/save", "todo/delete", "todo/remind", "todo/assign",
     "chores/test", "chore/save", "chore/delete", "reward/save", "reward/delete", "reward/undo",
-    "doodle/delete", "pin/set",
+    "doodle/delete", "pin/set", "break/save", "break/delete",
 }
 EVENT_ACTIONS = {"event/create", "event/update", "event/delete"}
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0 – 2026-12-09
+
+- **School breaks & vacations:** a new event can be a **School break** or **Vacation** (type pills at the top of New event): from–until, for the family or certain people, shown on the calendar with shaded days. Tap one to change or delete it.
+- **Chores rest on breaks:** each chore has **On breaks**: *Always*, *Not on school breaks or vacations* (homework), *Not on vacations*, or *Only on school breaks* (summer chores). Resting chores disappear for those days (no missed chores, the sensors and parents' summary agree), and the Chores page shows the break with what's resting.
+- **Breaks from a school calendar:** Settings → Calendars → a calendar → **Use its breaks for chores**: all-day events like "Winter Break", "Spring Break", "No School" or "Teacher Workday" count as school breaks (for the calendar's people, or everyone). Works even if the calendar isn't shown.
+- **All chores:** a third view in Chores lists every chore once with everyone it's assigned to, grouped by Every day / Weekdays / Certain days / Monthly / Once, to find and edit any chore.
+- **Shared chores, smarter edits:** a chore given to several people opens with all of them. Only removing people takes it away from them; removing people *and* changing something keeps the old chore for the removed people and makes the change a new chore for the others. Delete removes it for everyone.
+- **Monthly chores:** repeat *Once a month* on a chosen day (29–31 fall on the last day of shorter months).
+
 ## 0.25.2 – 2026-12-09
 
 - **Phones come with the Person:** when you pick a family member's *Person*, the phones signed in to the Home Assistant app with that person's account are ticked automatically (and listed first, marked *signed in as them*). After updating, family members who already have a Person but no phones get theirs once, so they can receive doodles, list reminders and chore summaries right away.
