@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1 – 2026-12-09
+
+- **Week view in its earlier look, with times:** back to a rounded column per day with event cards (time, title and people), but each card now sits at its time, with the hours on the left and no grid lines. All-day events and holidays stay at the top of the day, and the current-time line runs across the week.
+
 ## 0.25.0 – 2026-12-09
 
 - **Limits for kids:** in a kid's member settings (with *Kid* on) choose what they may see and do when the card is opened with their own Home Assistant account (their *Person*): which events they see (only their own, their own and family events, or everyone's), whether they may add, change and delete events (off by default), which pages are in their menu, the meal plan (hidden, view only or editable) and which lists they see. On to-do lists they only see the items linked to them, and in Chores only their own chores. Kids never see Settings and can't create, change or delete chores and rewards; doodling and the doodle carousel always work. The integration enforces these too (lists are written by Home Assistant directly, so for those it's the card only). Other accounts, like the wall tablet, are not affected.

@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.25.0";
+const VERSION = "0.25.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1530,8 +1530,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     return `<div class="month" style="--weeks:${weeks}"><div class="heads">${heads}</div><div class="grid">${cells}</div></div>`;
   }
 
+  /** Week: a rounded column per day with event cards (as before), each card placed at its time; hours on the left, no grid lines. */
   _weekHtml() {
-    // always the time grid (the old "list" layout had no times)
     const s0 = startOfWeek(this._cursor, this._firstDay());
     const today = this._today();
     const days = [...Array(7)].map((_, i) => {
@@ -1542,13 +1542,40 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       return { d, key, allDay, timed: evs.filter((ev) => !allDay.includes(ev)), hol: this._holidays(key) };
     });
     const [h0, h1] = this._hourRange(days.flatMap((x) => x.timed));
-    const heads = `<div class="dheads wkh"><div class="gut"></div>${days.map((x) => `<div class="dhead wk ${x.key === today ? "today" : ""} ${this._sel.has(x.key) ? "sel" : ""}" data-a="day" data-day="${x.key}"><span class="wdn">${esc(this._fmt(x.d, { weekday: "short" }))}</span><span class="n">${x.d.getDate()}</span>${x.hol.map((h) => `<span class="hol" title="${esc(h.name)}">${esc(h.emoji)}</span>`).join("")}</div>`).join("")}</div>`;
-    const anyAllDay = days.some((x) => x.allDay.length);
-    const top = anyAllDay
-      ? `<div class="wall"><div class="gut"></div>${days.map((x) => `<div class="wallc ${x.key === today ? "today" : ""}">${x.allDay.map((ev) => this._chip(ev, x.key)).join("")}</div>`).join("")}</div>`
-      : "";
-    const cols = days.map((x) => ({ key: x.key, timed: x.timed, attrs: `data-day="${x.key}"`, today: x.key === today }));
-    return `<div class="day wk7">${heads}${top}${this._gridHtml(cols, h0, h1)}</div>`;
+    const total = (h1 - h0) * 60;
+    const pct = (m) => `${((m / total) * 100).toFixed(3)}%`;
+    const card = (ev, key, extra = "") => {
+      const color = this._color(ev);
+      const people = (ev.members || []).map((id) => this._avatar(this._member(id), 20)).join("");
+      const multi = isAllDayLike(ev);
+      const when = ev.all_day ? "All day" : multi ? `${this._time(parseWhen(ev.start), true)} → ${this._fmt(parseWhen(ev.end), { weekday: "short" })}` : `${this._time(parseWhen(ev.start))} – ${this._time(parseWhen(ev.end))}`;
+      // timed cards: the people next to the time, so short cards still show them
+      return extra
+        ? `<div class="ecard" style="--c:${esc(color)};${esc(this._stripes(ev, 26))}${extra}" data-a="event" data-i="${ev._i}">
+          <div class="et"><span>${esc(when)}</span>${people ? `<span class="ep">${people}</span>` : ""}</div><div class="en">${ev.emoji ? esc(ev.emoji) + " " : ""}${esc(ev.title)}</div></div>`
+        : `<div class="ecard${ev.all_day ? " allday" : ""}" style="--c:${esc(color)};${esc(this._stripes(ev, 26))}" data-a="event" data-i="${ev._i}">
+          <div class="et">${esc(when)}</div><div class="en">${ev.emoji ? esc(ev.emoji) + " " : ""}${esc(ev.title)}</div>${people ? `<div class="ep">${people}</div>` : ""}</div>`;
+    };
+    const hours = [];
+    for (let h = h0; h < h1; h++) hours.push(`<div class="hr wkhr" style="top:${pct((h - h0) * 60)}"><span>${esc(this._time(new Date(2020, 0, 1, h), true))}</span></div>`);
+    const anyTop = days.some((x) => x.allDay.length || x.hol.length);
+    let cells = `<div class="wkgut" style="grid-row:3">${hours.join("")}${days.some((x) => x.key === today) ? `<div class="nowlbl" hidden></div>` : ""}</div>`;
+    days.forEach((x, i) => {
+      const col = `grid-column:${i + 2}`;
+      const items = x.timed.map((ev) => {
+        const [sm, em] = minutesOn(ev, x.key, h0, h1);
+        return { ev, s: sm, e: em };
+      });
+      layoutColumns(items);
+      const timed = items.map(({ ev, s, e, col: ci, cols: n }) => card(ev, x.key, `;top:${pct(s)};height:${pct(e - s)};left:calc(${(ci / n) * 100}% + 1px);width:calc(${100 / n}% - 2px)`)).join("");
+      const now = x.key === today;
+      cells += `<div class="wcol wkbg ${now ? "today" : ""} ${this._sel.has(x.key) ? "sel" : ""}" style="${col};grid-row:1 / -1" data-a="day" data-day="${x.key}"></div>
+        <div class="wh" style="${col};grid-row:1" data-a="day" data-day="${x.key}"><span class="wdn">${esc(this._fmt(x.d, { weekday: "short" }))}</span><span class="n">${x.d.getDate()}</span></div>
+        ${anyTop ? `<div class="wl wkall" style="${col};grid-row:2">${x.hol.map((h) => `<div class="whol">${esc(h.emoji)} ${esc(h.name)}</div>`).join("")}${x.allDay.map((ev) => card(ev, x.key)).join("")}</div>` : ""}
+        <div class="wktl" style="${col};grid-row:3" data-a="day" data-day="${x.key}">${timed}${now ? `<div class="now" hidden></div>` : ""}</div>`;
+    });
+    const nowAll = days.some((x) => x.key === today) ? `<div class="wknow" style="grid-column:2 / -1;grid-row:3"><div class="nowall" hidden></div></div>` : "";
+    return `<div class="wkt scroll" style="--hours:${h1 - h0}" data-h0="${h0}" data-h1="${h1}">${cells}${nowAll}</div>`;
   }
 
   /** Visible hours for a set of timed events: the configured range, widened to fit them. */
@@ -1612,7 +1639,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _placeNowLine() {
-    const grid = this.shadowRoot.querySelector(".dgrid");
+    const grid = this.shadowRoot.querySelector(".dgrid, .wkt");
     if (!grid) return;
     const now = new Date();
     const h0 = Number(grid.dataset.h0), h1 = Number(grid.dataset.h1);
@@ -1624,7 +1651,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       if (show && line.classList.contains("nowlbl")) line.textContent = this._time(now);
     });
     // hide hour labels the time label would cover
-    this.shadowRoot.querySelectorAll(".dgrid .hr").forEach((hr) => {
+    this.shadowRoot.querySelectorAll(".dgrid .hr, .wkt .hr").forEach((hr) => {
       const top = parseFloat(hr.style.top);
       hr.classList.toggle("near", show && Math.abs(top - (mins / ((h1 - h0) * 60)) * 100) < 2.5);
     });
@@ -4433,6 +4460,21 @@ ha-card.is-panel { border-radius:0; }
 .wallc.today { background:var(--fc-soft); }
 .wallc .chip.bar.cont, .wallc .chip.bar.goes { margin:0; border-radius:6px; }
 .now { position:absolute; left:0; right:0; height:2px; background:var(--error-color, #e53935); z-index:2; pointer-events:none; }
+.wkt { flex:1; min-height:0; display:grid; grid-template-columns:52px repeat(7, minmax(0, 1fr)); grid-template-rows:auto auto minmax(calc(var(--hours) * 36px), 1fr); column-gap:6px; padding-bottom:8px; }
+.fixed .wkt, .ov-calb .wkt { grid-template-rows:auto auto minmax(0, 1fr); }
+.wkt .wkbg { min-height:0; padding:0; z-index:0; }
+.wkt .wh { z-index:1; padding:10px 10px 6px; cursor:pointer; }
+.wkt .wkall { z-index:1; padding:0 6px 6px; }
+.wktl { position:relative; z-index:1; margin:6px 6px 10px; cursor:pointer; min-height:0; }
+.wktl .ecard { position:absolute; box-sizing:border-box; min-height:40px; overflow:hidden; padding:4px 7px; }
+.wktl .ecard:hover { z-index:3; overflow:visible; min-height:fit-content; }
+.wktl .ecard .et { display:flex; align-items:center; gap:6px; }
+.wktl .ecard .et > span:first-child { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wktl .ecard .ep { margin:0; flex:none; }
+.wktl .ecard .ep .av { --s:16px !important; width:16px; height:16px; min-width:16px; font-size:9px; }
+.wkgut { position:relative; margin:6px 0 10px; }
+.wkhr { right:2px; transform:translateY(-50%); }
+.wknow { position:relative; margin:6px 6px 10px; pointer-events:none; z-index:2; }
 .nowall { position:absolute; left:0; right:0; height:0; border-top:1.5px solid color-mix(in srgb, var(--error-color, #e53935) 55%, transparent); z-index:1; pointer-events:none; }
 .nowlbl { position:absolute; right:4px; transform:translateY(-50%); z-index:3; padding:1px 6px; border-radius:999px; background:var(--error-color, #e53935); color:#fff; font-size:11px; font-weight:700; white-space:nowrap; pointer-events:none; }
 .hr.near { visibility:hidden; }
