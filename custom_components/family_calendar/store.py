@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from . import recurrence as rec
 from .const import DOMAIN, MEMBER_COLORS, SIGNAL_UPDATED, STORAGE_KEY, STORAGE_VERSION
 from .doodles import GALLERY, DoodleFiles, notify_targets
+from .devices import hass_phones_by_user
 from .digest import clean_every, queue_add, queue_remove
 from .kids import clean_limits
 from .photos import (
@@ -228,6 +229,20 @@ class FamilyData:
         member.setdefault("photo", "")
         await self._commit("members", structure=is_new or renamed)
         return member
+
+    async def async_fill_phones(self) -> None:
+        """Once (0.25.2): members with a Person but no phones get that person's Companion apps."""
+        if self.data.get("phones_filled"):
+            return
+        by_user = hass_phones_by_user(self.hass)
+        for member in self.members:
+            state = self.hass.states.get(member.get("person") or "")
+            user = state.attributes.get("user_id") if state else None
+            if user and not member.get("phones") and by_user.get(user):
+                member["phones"] = list(by_user[user])
+                _LOGGER.info("%s: added their phones %s", member["name"], member["phones"])
+        self.data["phones_filled"] = True
+        await self._commit("members")
 
     async def _set_photo(self, member: dict[str, Any], data: str) -> None:
         folder = Path(self.hass.config.path(PHOTO_FOLDER))

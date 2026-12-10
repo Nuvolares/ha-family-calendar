@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.25.1";
+const VERSION = "0.25.2";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -558,6 +558,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._clock = setInterval(() => this._tick(), 20000);
     this._up = () => this._endDrag();
     window.addEventListener("pointerup", this._up);
+    // the screen changed size (rotated, TV zoom, window): fill it again
+    this._winRsz ||= () => { clearTimeout(this._fitT); this._fitT = setTimeout(() => this._fitScreen(), 150); };
+    window.addEventListener("resize", this._winRsz);
     // any touch, click or key anywhere on the page counts as "someone is using it"
     this._lastAct = Date.now();
     this._act ||= () => {
@@ -588,6 +591,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     cancelAnimationFrame(this._ovRaf);
     for (const t of ACTIVITY) window.removeEventListener(t, this._act, { capture: true });
     window.removeEventListener("pointerup", this._up);
+    window.removeEventListener("resize", this._winRsz);
+    clearTimeout(this._fitT);
     this._unsub?.then?.((u) => u()).catch(() => {});
     this._unsub = null;
     this._closeDialog();
@@ -1211,7 +1216,32 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     this._renderEffects(t);
     this._renderHeader();
     this._renderRail();
+    if (h === height) this._fitScreen();
     this._renderBody();
+  }
+
+  /**
+   * One screen high, measured: from the card's top to the bottom of the window.
+   * "100dvh - header" alone leaves a gap where the browser doesn't know dvh (TVs,
+   * older tablets) or the dashboard header is hidden (kiosk mode).
+   */
+  _fitScreen() {
+    const shell = this._shell;
+    if (!shell?.isConnected || this._config?.height || !shell.classList.contains("fixed")) return;
+    if (this._frozen && this._typingIn()) return; // keyboard open: keep the height
+    const r = shell.getBoundingClientRect();
+    if (!r.width) { // not laid out yet: try again shortly
+      clearTimeout(this._fitT);
+      this._fitT = setTimeout(() => this._fitScreen(), 200);
+      return;
+    }
+    const top = r.top;
+    const H = window.innerHeight;
+    if (!H || top < 0 || top > H / 2) return; // scrolled away or far down the page: keep the CSS height
+    const card = shell.closest("ha-card") || shell.parentElement;
+    const below = Math.max(0, (card?.getBoundingClientRect().bottom || 0) - r.bottom); // the card's own border
+    const px = Math.floor(H - top - below);
+    if (px > 200 && shell.style.height !== `${px}px`) shell.style.height = `${px}px`;
   }
 
   _renderEffects(t) {
@@ -2837,6 +2867,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _onDialogChange(e) {
     const name = e.target.name;
     if (!this._form) return;
+    if (name === "m_person" && this._form.edit) {
+      // tick the phones signed in with that person's account
+      this._keepMember();
+      const theirs = this._personPhones(this._form.edit.person);
+      this._form.edit.phones = [...new Set([...(this._form.edit.phones || []), ...theirs])];
+      this._renderForm();
+      return;
+    }
     if (name === "m_kid" && this._form.edit) {
       // show or hide the kid's limits
       this._keepMember();
@@ -3719,11 +3757,19 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   /** A person's phones (Companion apps, notify.mobile_app_*), for doodle notifications. */
-  _phonePicker(selected) {
-    const phones = Object.keys(this._hass?.services?.notify || {}).filter((s) => s.startsWith("mobile_app_")).sort();
-    if (!phones.length) return `<div class="hint">No phones found. Install the Home Assistant Companion app on a phone and sign in; it then appears here.</div>`;
-    return `<div class="locks">${phones.map((svc) => `<label class="lockrow"><input type="checkbox" name="ph_${esc(svc)}" ${selected.includes(svc) ? "checked" : ""}><span>${esc(this._phoneName(svc))}<small class="hint"> · notify.${esc(svc)}</small></span></label>`).join("")}</div>
-      <div class="hint">Their phones get a notification for doodles sent to them or to everyone (not for their own).</div>`;
+  _phonePicker(selected, theirs = []) {
+    const all = Object.keys(this._hass?.services?.notify || {}).filter((s) => s.startsWith("mobile_app_")).sort();
+    if (!all.length) return `<div class="hint">No phones found. Install the Home Assistant Companion app on a phone and sign in; it then appears here.</div>`;
+    // the person's own Companion apps first
+    const phones = [...all.filter((s) => theirs.includes(s)), ...all.filter((s) => !theirs.includes(s))];
+    return `<div class="locks">${phones.map((svc) => `<label class="lockrow"><input type="checkbox" name="ph_${esc(svc)}" ${selected.includes(svc) ? "checked" : ""}><span>${esc(this._phoneName(svc))}${theirs.includes(svc) ? ` <small class="hint">· signed in as them</small>` : ""}<small class="hint"> · notify.${esc(svc)}</small></span></label>`).join("")}</div>
+      <div class="hint">Phones signed in to the app with their Person's account are ticked when you pick the Person. Their phones get list reminders, chore summaries and doodles sent to them or to everyone (not their own).</div>`;
+  }
+
+  /** The Companion apps signed in with this Person's Home Assistant account. */
+  _personPhones(person) {
+    const user = person && this._hass?.states?.[person]?.attributes?.user_id;
+    return (user && this._data?.user_phones?.[user]) || [];
   }
 
   /** Which family members have phones, and which page a notification opens. */
@@ -4009,7 +4055,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             <div class="hint">Pick the Home Assistant calendars that are ${esc(m.name || "this person")}'s (Google, school, sports...). Their events show in ${esc(m.name || "their")} color and filter.</div>`
           : `<div class="hint">No other calendars in Home Assistant yet. Google Calendar, CalDAV and Local Calendar ones appear here.</div>`}
         <div class="sec">Phones</div>
-        ${this._phonePicker(m.phones || [])}
+        ${this._phonePicker(m.phones || [], this._personPhones(m.person))}
         <div class="hint">Birthdays appear on the calendar every year. Adding or renaming someone briefly reloads the Family Calendar entities.</div>
       </form>
       <div class="df"><button class="pill" data-a="cancel-member">Back</button><span class="grow"></span><button class="pill primary" data-a="save-member"><ha-icon icon="mdi:check"></ha-icon>Save</button></div>`;

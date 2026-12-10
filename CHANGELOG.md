@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.2 – 2026-12-09
+
+- **Phones come with the Person:** when you pick a family member's *Person*, the phones signed in to the Home Assistant app with that person's account are ticked automatically (and listed first, marked *signed in as them*). After updating, family members who already have a Person but no phones get theirs once, so they can receive doodles, list reminders and chore summaries right away.
+- **Fills the whole screen everywhere:** the Overview (and the card as a panel) now measures the space down to the bottom of the screen. Before, TVs and older tablets whose browser doesn't know the newer screen-height unit, or dashboards with a hidden header, could show an empty strip below the calendar.
+
 ## 0.25.1 – 2026-12-09
 
 - **Week view in its earlier look, with times:** back to a rounded column per day with event cards (time, title and people), but each card now sits at its time, with the hours on the left and no grid lines. All-day events and holidays stay at the top of the day, and the current-time line runs across the week.

@@ -19,6 +19,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.core import ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 
 from .arrive import ArrivalReminders
@@ -83,6 +84,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bo
     data.chore_digest = digest
     digest.async_start()
     entry.async_on_unload(digest.async_stop)
+
+    async def _fill_phones(_hass: HomeAssistant) -> None:
+        # once: members linked to a Person get that person's Companion apps as their phones
+        await data.async_fill_phones()
+
+    entry.async_on_unload(async_at_started(hass, _fill_phones))
 
     # Up to 0.2.0 the integration made its own to-do lists; the card now uses
     # Home Assistant's lists, so remove those old entities.

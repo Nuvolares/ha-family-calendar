@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN, SIGNAL_UPDATED, VERSION
+from .devices import hass_phones_by_user
 from .doodles import DoodleError
 from .kids import may
 from .store import FamilyData, FamilyError, PinRequired
@@ -87,6 +88,8 @@ async def ws_fetch(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
         connection.send_error(msg["id"], "invalid", str(err))
         return
     result["version"] = VERSION
+    # each HA user's Companion apps: a member linked to a Person gets these as phones
+    result["user_phones"] = hass_phones_by_user(hass)
     connection.send_result(msg["id"], result)
 
 
