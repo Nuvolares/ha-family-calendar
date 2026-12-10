@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.26.0";
+const VERSION = "0.26.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -1442,7 +1442,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const doodle = this._tab === "doodles";
     const lim = this._limits();
     const kidCant = lim && ((this._tab === "calendar" && !lim.events) || this._tab === "chores");
-    fab.hidden = !["calendar", "chores", "doodles"].includes(this._tab) || !!this._error || !!kidCant;
+    // chores are only added in Chores → Chores (the list), not on Today
+    const choreToday = this._tab === "chores" && (this._choreMode || "chores") === "chores";
+    fab.hidden = !["calendar", "chores", "doodles"].includes(this._tab) || !!this._error || !!kidCant || choreToday;
     fab.querySelector("ha-icon")?.setAttribute("icon", doodle ? "mdi:send" : "mdi:plus");
     fab.title = doodle ? "Send doodle" : "Add";
     fab.classList.toggle("off", doodle && !this._dzState().strokes.length);
@@ -1803,9 +1805,9 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     return "Every day";
   }
 
-  /** All chores, grouped (one row per chore, with everyone it's assigned to), to find and edit them. */
+  /** Chores → Chores: every chore, grouped (one row per chore, with everyone it's assigned to), to find and edit them. */
   _choreListHtml() {
-    const bar = `<div class="bar"><div class="nav"><h2>All chores</h2></div>${this._choreSwitch()}</div>`;
+    const bar = `<div class="bar"><div class="nav"><h2>Chores</h2></div>${this._choreSwitch()}</div>`;
     const groups = new Map();
     for (const c of this._data.chores || []) {
       const k = this._choreKey(c);
@@ -1845,7 +1847,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   _choreSwitch() {
     const mode = this._choreMode || "chores";
-    return `<div class="views">${[["chores", "Today"], ["list", "All chores"], ["rewards", "Rewards"]].map(([k, l]) => `<button class="${mode === k ? "on" : ""}" data-a="chore-mode" data-v="${k}">${l}</button>`).join("")}</div>`;
+    return `<div class="views">${[["chores", "Today"], ["list", "Chores"], ["rewards", "Rewards"]].map(([k, l]) => `<button class="${mode === k ? "on" : ""}" data-a="chore-mode" data-v="${k}">${l}</button>`).join("")}</div>`;
   }
 
   /* ---------- rewards ---------- */

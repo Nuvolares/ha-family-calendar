@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.1 – 2026-12-09
+
+- **Chores are added in one place:** the + button is gone from Chores → Today (that view is for checking off); add chores in the list, now simply called **Chores** (Today · Chores · Rewards).
+
 ## 0.26.0 – 2026-12-09
 
 - **School breaks & vacations:** a new event can be a **School break** or **Vacation** (type pills at the top of New event): from–until, for the family or certain people, shown on the calendar with shaded days. Tap one to change or delete it.
