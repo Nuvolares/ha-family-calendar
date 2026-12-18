@@ -161,7 +161,10 @@ async def search(hass: HomeAssistant, query: str, page: int = 0) -> dict[str, An
     query = (query or "").strip()[:80]
     if not query:
         return {"recipes": [], "total": 0}
-    res = await _call(hass, "search_recipes", query, page=page, page_size=24)
+    # only recipes in your Cookidoo language (the search otherwise mixes in other languages)
+    lang = getattr(getattr(_client(hass), "localization", None), "language", "") or ""
+    extra = {"languages": lang.split("-")[0]} if lang else {}
+    res = await _call(hass, "search_recipes", query, page=page, page_size=24, **extra)
     return {"recipes": [_hit(r) for r in res.recipes], "total": res.total}
 
 
@@ -174,6 +177,7 @@ async def collections(hass: HomeAssistant) -> list[dict[str, Any]]:
     if cached and time.monotonic() - cached[0] < COLLECTIONS_TTL_S:
         return cached[1]
     out: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for getter, mine in (("get_custom_collections", True), ("get_managed_collections", False)):
         for page in range(MAX_PAGES):
             try:
@@ -182,9 +186,11 @@ async def collections(hass: HomeAssistant) -> list[dict[str, Any]]:
                 if not out and mine:
                     raise
                 break
-            if not batch:
-                break
-            for col in batch:
+            new = [c for c in batch or [] if str(c.id) not in seen]
+            if not new:
+                break  # an empty page, or Cookidoo sent the same page again
+            for col in new:
+                seen.add(str(col.id))
                 recipes = [_hit(r) for ch in col.chapters for r in ch.recipes]
                 if recipes:
                     out.append({"name": col.name, "mine": mine, "recipes": recipes})

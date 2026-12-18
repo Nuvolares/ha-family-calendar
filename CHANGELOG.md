@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.1 – 2026-12-18
+
+- Meal picker: each Cookidoo collection is listed once (it showed some several times), and Search only shows recipes in your Cookidoo language.
+
 ## 0.27.0 – 2026-12-18
 
 - **Pick meals from recipes:** tapping a meal now offers **Recent** (meals you planned lately, always there), and with the Cookidoo integration set up also your **Cookidoo collections** (a "Favorites" collection first) and **Search** of all Cookidoo recipes. Typing a meal works as before.
