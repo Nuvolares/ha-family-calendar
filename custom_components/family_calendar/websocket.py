@@ -264,7 +264,13 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
             return await data.set_meal(p.get("date", ""), p.get("slot", ""), p.get("text", ""), p.get("recipe"))
         # Recipes (optional, read only from Cookidoo); "recent" works without Cookidoo.
         case "recipes/status":
-            return {"available": recipes.available(data.hass)}
+            sync = getattr(data, "cookidoo_meals", None)
+            return {
+                "available": recipes.available(data.hass),
+                "sync": bool(sync and sync.enabled),
+                "problem": sync.last_error if sync else None,
+                "waiting": len((data.data.get("cookidoo_sync") or {}).get("outbox", [])),
+            }
         case "recipes/recent":
             today = dt_util.now().date().isoformat()
             return recipes.recent_meals(data.data["meals"], data.data.get("meal_recipes", {}), today)

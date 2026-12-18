@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.0 – 2026-12-18
+
+- **Meal plan by day:** each day lists its meals (one or more), + adds another. That's the new default and matches Cookidoo's planner; Settings → Meals → *Plan* switches back to Breakfast, Lunch, Dinner, Snack. Meals you planned before still show.
+- **Cookidoo week planner in step (optional):** Settings → Meals → *Keep the meal plan and Cookidoo's week planner in step*. Recipes planned here go to that day in Cookidoo, with their ingredients on Cookidoo's shopping list; recipes planned in the Cookidoo app show up here; removing a meal on either side removes it on the other and takes its ingredients off the shopping list (unless the recipe is planned on another day too). Checked every 5 minutes; changes made while Cookidoo is unreachable are sent later.
+- **Meal picker on phones:** typing a meal is only on the first tab (*Type or recent*); Search has a big, full-width field, and picking a recipe from Search or Collections names the meal by itself.
+
 ## 0.27.2 – 2026-12-18
 
 - **Item notes on lists:** the Lists page shows each item's note under it (e.g. "1/4 gal for Tomato soup" from a recipe), with recipe names you can tap to open the recipe. The Overview's list box shows the note on one line.

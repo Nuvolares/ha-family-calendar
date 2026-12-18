@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.27.2";
+const VERSION = "0.28.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -2055,8 +2055,43 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     </div>`;
   }
 
+  /** Meals per day (default, like Cookidoo's planner) or per meal slot (Settings → Meals). */
+  _mealDaily() {
+    return (this._data?.settings?.meal_mode || "day") !== "slots";
+  }
+
+  /** A day's meals in order: [[key, text]]; by day the keys are m1, m2, … (older slot keys still show). */
+  _dayMeals(day) {
+    return Object.entries(this._data.meals?.[day] || {}).filter(([, v]) => v);
+  }
+
+  _newMealKey(day) {
+    const used = this._data.meals?.[day] || {};
+    for (let i = 1; i < 50; i++) if (!used[`m${i}`]) return `m${i}`;
+    return `m${Date.now() % 100000}`;
+  }
+
+  _mealChip(day, key, text, cls = "meal") {
+    const hat = this._mealRecipe(day, key) ? `<ha-icon class="mhat" icon="mdi:chef-hat"></ha-icon>` : "";
+    return `<div class="${cls}" data-a="meal" data-day="${day}" data-slot="${esc(key)}">${hat}${esc(text)}</div>`;
+  }
+
   _mealsHtml() {
     const s = startOfWeek(this._cursor, this._firstDay());
+    if (this._mealDaily()) {
+      const today = this._today();
+      const e = addDays(s, 6);
+      const title = `Meals · ${this._fmt(s, { month: "short", day: "numeric" })} – ${this._fmt(e, { month: "short", day: "numeric" })}`;
+      let html = `<div class="meals daily scroll">`;
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(s, i);
+        const key = ymd(d);
+        html += `<div class="mday ${key === today ? "today" : ""}"><span>${esc(this._fmt(d, { weekday: "short" }))}</span><b>${d.getDate()}</b></div>`;
+        html += `<div class="mlist">${this._dayMeals(key).map(([k, v]) => this._mealChip(key, k, v, `meal ${key === today ? "today" : ""}`)).join("")}
+          <div class="meal empty add" data-a="meal" data-day="${key}" data-slot="${this._newMealKey(key)}">+</div></div>`;
+      }
+      return this._toolbar(title, false) + html + "</div>";
+    }
     const slots = this._config.meal_slots;
     const today = this._today();
     const e = addDays(s, 6);
@@ -2363,6 +2398,11 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _ovMeals() {
     const day = this._today();
     const meals = this._data.meals?.[day] || {};
+    if (this._mealDaily()) {
+      const rows = this._dayMeals(day).map(([k, v]) => `<button class="ovm" data-a="meal" data-day="${day}" data-slot="${esc(k)}"><span>${this._mealRecipe(day, k) ? "🍳 " : ""}${esc(v)}</span></button>`).join("")
+        + `<button class="ovm empty" data-a="meal" data-day="${day}" data-slot="${this._newMealKey(day)}"><span>+</span></button>`;
+      return this._ovBox("ovmeals", "mdi:silverware-fork-knife", "Today's meals", "meals", `<div class="ovml">${rows}</div>`);
+    }
     const rows = this._config.meal_slots.map((sl) => {
       const v = meals[sl.toLowerCase()] || "";
       return `<button class="ovm ${v ? "" : "empty"}" data-a="meal" data-day="${day}" data-slot="${esc(sl)}"><small>${esc(sl)}</small><span>${v ? esc(v) : "+"}</span></button>`;
@@ -3017,6 +3057,23 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (name?.startsWith("ph_") && this._form.edit) {
       const root = this._dlgRoot();
       this._form.edit.phones = [...root.querySelectorAll('input[name^="ph_"]')].filter((el) => el.checked).map((el) => el.name.slice(3));
+      return;
+    }
+    if (name === "mm_mode") {
+      const meal_mode = this._dlgRoot().querySelector('[name="mm_mode"]')?.value || "day";
+      this._data.settings = { ...this._data.settings, meal_mode };
+      this._call("settings/save", { settings: { meal_mode } }).then(() => this._renderForm()).catch(() => {});
+      return;
+    }
+    if (name === "cm_sync" || name === "cm_slot") {
+      const root = this._dlgRoot();
+      const cookidoo_meals = {
+        sync: !!root.querySelector('[name="cm_sync"]')?.checked,
+        slot: root.querySelector('[name="cm_slot"]')?.value || "dinner",
+        slots: this._config.meal_slots.map((x) => x.toLowerCase()),
+      };
+      this._data.settings = { ...this._data.settings, cookidoo_meals };
+      this._call("settings/save", { settings: { cookidoo_meals } }).then(() => this._renderForm()).catch(() => {});
       return;
     }
     if (name?.startsWith("cn_p_") || name === "cn_every") {
@@ -3949,7 +4006,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._ws("recipes/recent").catch(() => []),
     ]);
     if (this._form?.type !== "meal") return;
-    Object.assign(this._meal, { available: !!status?.available, recent: recent || [] });
+    Object.assign(this._meal, { available: !!status?.available, sync: !!status?.sync, recent: recent || [] });
     this._renderMeal();
   }
 
@@ -3989,12 +4046,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           ${rec.image ? `<img src="${esc(rec.image)}" alt="" referrerpolicy="no-referrer">` : ""}
           <div class="pinfo"><b>${esc(rec.name)}</b>${rec.url ? `<a href="${esc(rec.url)}" target="_blank" rel="noopener">Open recipe</a>` : ""}</div>
         </div>
-        ${order.length ? `<div class="row ingr"><select name="meal_list">${order.map((x) => `<option value="${esc(x.entity)}" ${x.entity === pick ? "selected" : ""}>${esc(this._todoName(x))}</option>`).join("")}</select>
+        ${m.sync ? `<div class="hint">Its ingredients are on the shopping list through Cookidoo. Removing this meal takes them off again (unless it's planned on another day).</div>` : order.length ? `<div class="row ingr"><select name="meal_list">${order.map((x) => `<option value="${esc(x.entity)}" ${x.entity === pick ? "selected" : ""}>${esc(this._todoName(x))}</option>`).join("")}</select>
           <button class="pill primary" type="button" data-a="meal-ingr" ${m.busy ? "disabled" : ""}><ha-icon icon="mdi:cart-plus"></ha-icon>${m.busy === "ingr" ? "Adding…" : "Add ingredients"}</button></div>
           <div class="hint">Each ingredient says how much is for this recipe. Items already on the list get the recipe added to their note.</div>` : ""}`;
     }
 
-    const tabs = [["recent", "Recent"]];
+    const tabs = [["recent", "Type or recent"]];
     if (m.available) tabs.push(["collections", "Collections"], ["search", "Search"]);
     let body = "";
     if (m.tab === "recent") {
@@ -4008,19 +4065,20 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       else if (!m.collections.length) body = `<div class="hint">No collections in Cookidoo yet. Tip: make one called “Favorites”, it is listed first.</div>`;
       else body = m.collections.map((c, ci) => `<div class="sec">${esc(c.name)}</div><div class="rgrid">${c.recipes.map((r, i) => card(r, `data-src="col" data-c="${ci}" data-i="${i}"`)).join("")}</div>`).join("");
     } else {
-      body = `<form class="row rsearch" data-form="meal-search"><input name="q" placeholder="Search Cookidoo recipes" value="${esc(m.query)}" autocomplete="off" enterkeyhint="search">
-          <button class="pill" type="submit" ${m.busy ? "disabled" : ""}><ha-icon icon="mdi:magnify"></ha-icon>Search</button></form>`
+      body = `<form class="rsearch" data-form="meal-search"><input name="q" class="big" placeholder="Search Cookidoo recipes" value="${esc(m.query)}" autocomplete="off" enterkeyhint="search" ${m.query ? "" : "autofocus"}>
+          <button class="pill primary wide" type="submit" ${m.busy ? "disabled" : ""}><ha-icon icon="mdi:magnify"></ha-icon>Search</button></form>`
         + (m.busy === "search" ? `<div class="hint">Searching…</div>`
           : m.results === null ? "" : m.results.length ? `<div class="rgrid">${m.results.map((r, i) => card(r, `data-src="search" data-i="${i}"`)).join("")}</div>` : `<div class="hint">Nothing found.</div>`);
     }
 
-    this._showDialog(this._head(`${m.slot} · ${this._fmt(parseYmd(m.day), { weekday: "long", month: "short", day: "numeric" })}`)
+    const when = this._fmt(parseYmd(m.day), { weekday: "long", month: "short", day: "numeric" });
+    this._showDialog(this._head(this._mealDaily() ? `Meal · ${when}` : `${m.slot} · ${when}`)
       + `<div class="db mealdlg">
-        <form class="form" data-form="meal"><div class="row"><input name="text" class="big" placeholder="Type a meal" value="${esc(cur)}" autofocus autocomplete="off">
-          <button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>
         ${planned}
-        ${m.msg ? `<div class="hint">${esc(m.msg)}</div>` : ""}
         <div class="mtabs">${tabs.map(([k, l]) => `<button class="pill ${m.tab === k ? "on" : ""}" type="button" data-a="meal-tab" data-v="${k}">${l}</button>`).join("")}</div>
+        ${m.tab === "recent" ? `<form class="form" data-form="meal"><div class="row"><input name="text" class="big" placeholder="Type a meal" value="${esc(cur)}" autofocus autocomplete="off">
+          <button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>` : ""}
+        ${m.msg ? `<div class="hint">${esc(m.msg)}</div>` : ""}
         ${m.available === false ? `<div class="hint">Recipes from Cookidoo show up here when the Cookidoo integration is set up. Typing a meal always works.</div>` : ""}
         ${body}
       </div>
@@ -4034,6 +4092,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (a === "meal-tab") {
       m.tab = d.v;
       m.msg = "";
+      this._dlgFocused = false; // the new tab's field gets the cursor (not on touch screens)
       this._renderMeal();
       if (d.v === "collections" && m.collections === null) {
         try { m.collections = await this._ws("recipes/collections"); } catch (err) { m.collections = []; m.msg = err?.message || String(err); }
@@ -4253,6 +4312,33 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     };
   }
 
+  /** Is the Cookidoo integration set up in Home Assistant? */
+  _cookidooReady() {
+    return Object.values(this._hass?.entities || {}).some((e) => e.platform === "cookidoo");
+  }
+
+  /** Settings → Meals: keep the meal plan in step with Cookidoo's week planner. */
+  _mealSyncSection() {
+    const cm = this._data?.settings?.cookidoo_meals || {};
+    const slots = this._config.meal_slots;
+    const slot = (cm.slot || "dinner").toLowerCase();
+    const daily = this._mealDaily();
+    const mode = `<div class="sec">Meal plan</div>
+      <div class="form"><div class="row"><span class="lbl">Plan</span><select name="mm_mode">
+        <option value="day" ${daily ? "selected" : ""}>By day (one or more meals a day)</option>
+        <option value="slots" ${daily ? "" : "selected"}>By meal (${esc(slots.join(", "))})</option></select></div></div>
+      <div class="hint">By day matches Cookidoo's week planner. Meals you already planned stay either way.</div>`;
+    if (!this._cookidooReady()) {
+      return mode + `<div class="sec">Recipes</div>
+        <div class="hint">Meals are typed in, and <b>Recent</b> offers the ones you planned lately. With the Cookidoo integration set up in Home Assistant (Settings → Devices & services → Add integration → Cookidoo), you can also pick recipes from your Cookidoo collections and search, and keep the meal plan in step with Cookidoo's week planner.</div>`;
+    }
+    return mode + `<div class="sec">Cookidoo week planner</div>
+      <div class="form"><label class="lockrow"><input type="checkbox" name="cm_sync" ${cm.sync ? "checked" : ""}><span>Keep the meal plan and Cookidoo's week planner in step</span></label></div>
+      <div class="hint">A recipe you plan here is added to that day in Cookidoo, and its ingredients go on Cookidoo's shopping list (and from there on your shopping list, with how much is for which recipe). A recipe planned in the Cookidoo app shows up here. Removing a meal on either side removes it on the other, and its ingredients leave the shopping list, unless the recipe is planned on another day too. Typed meals stay here only.</div>
+      ${daily ? "" : `<div class="form"><div class="row"><span class="lbl">Recipes from the app go to</span><select name="cm_slot" ${cm.sync ? "" : "disabled"}>${slots.map((sl) => `<option value="${esc(sl.toLowerCase())}" ${sl.toLowerCase() === slot ? "selected" : ""}>${esc(sl)}</option>`).join("")}</select></div></div>
+      <div class="hint">Cookidoo's planner has days, not meals. When that meal is taken, the next free one that day is used.</div>`}`;
+  }
+
   _choreNotify() {
     const cn = this._data?.settings?.chore_notify || {};
     return { parents: cn.parents || [], every: Number(cn.every || 60) };
@@ -4300,6 +4386,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         const names = cn.parents.map((id) => this._member(id)?.name).filter(Boolean);
         return names.length ? `Summary to ${names.join(", ")} · ${CHORE_EVERY.find(([v]) => v === cn.every)?.[1] || "every hour"}` : "No summary to parents";
       })()],
+      ["meals", "mdi:silverware-fork-knife", "Meals", this._cookidooReady() ? (this._data?.settings?.cookidoo_meals?.sync ? "In step with Cookidoo's week planner" : "Cookidoo planner not linked") : "Typed meals and recent ones"],
       ["doodles", "mdi:draw", "Doodle notifications", phones ? `${phones} ${phones === 1 ? "person" : "people"} with phones` : "No phones linked"],
       ["lock", "mdi:lock-outline", "Parent lock", lock.pin_set ? "PIN set" : "No PIN"],
     ];
@@ -4498,6 +4585,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             <button class="ib mini" data-a="edit-list" data-id="${esc(x.entity)}" title="Name, icon"><ha-icon icon="mdi:pencil"></ha-icon></button></div>`).join("") || `<div class="none">No to-do lists in Home Assistant yet (Local To-do, Google Tasks, Shopping list...).</div>`}
 `,
         chores: () => this._choreNotifySection(),
+        meals: () => this._mealSyncSection(),
         doodles: () => `        <div class="sec">Doodle notifications</div>
         ${this._doodleNotifySection()}
 `,
@@ -5052,6 +5140,10 @@ ha-card.is-panel { border-radius:0; }
 .mh { font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; color:var(--fc-muted); padding:0 6px; }
 .mday { display:flex; flex-direction:column; align-items:center; justify-content:center; border-radius:12px; color:var(--fc-muted); font-size:12px; text-transform:uppercase; }
 .mday b { font-size:20px; color:var(--fc-text); }
+.meals.daily { grid-template-columns:70px 1fr; }
+.mlist { display:flex; flex-wrap:wrap; gap:6px; align-items:stretch; }
+.mlist .meal { flex:1 1 180px; max-width:420px; }
+.mlist .meal.add { flex:0 0 56px; }
 .mday.today { background:var(--fc-accent); color:#fff; }
 .mday.today b { color:#fff; }
 .meal { background:var(--fc-tint); border-radius:12px; padding:10px; min-height:56px; cursor:pointer; font-weight:600; font-size:14px; display:flex; align-items:center; word-break:break-word; }
@@ -5392,7 +5484,10 @@ const DIALOG_STYLE = `
 /* meal picker */
 .mealdlg .row { display:flex; gap:8px; align-items:center; }
 .mealdlg .row input, .mealdlg .row select { flex:1; min-width:0; }
-.mtabs { display:flex; gap:6px; margin:14px 0 6px; flex-wrap:wrap; }
+.mtabs { display:flex; gap:6px; margin:4px 0 10px; flex-wrap:wrap; }
+.rsearch { display:flex; flex-direction:column; gap:8px; margin-bottom:6px; }
+.rsearch input { width:100%; box-sizing:border-box; font-size:18px; padding:14px 16px; border-radius:14px; border:1px solid var(--fc-line); background:var(--fc-tint); color:var(--fc-text); }
+.rsearch .pill.wide { margin-top:0; padding:12px; font-size:16px; }
 .rgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:10px; padding:4px 0 8px; }
 .rcp { border:none; background:var(--fc-tint); color:var(--fc-text); border-radius:14px; padding:0 0 8px; cursor:pointer; font:inherit; text-align:left; display:flex; flex-direction:column; overflow:hidden; }
 .rcp img, .rcp .noimg { width:100%; aspect-ratio:4/3; object-fit:cover; display:flex; align-items:center; justify-content:center; background:var(--fc-soft); }

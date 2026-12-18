@@ -730,6 +730,8 @@ class FamilyData:
             "doodle_notify": self.data["settings"].get("doodle_notify") or {"targets": [], "url": ""},
             "screen": self.data["settings"].get("screen") or {},
             "chore_notify": self.chore_notify,
+            "meal_mode": self.data["settings"].get("meal_mode") or "day",
+            "cookidoo_meals": self.data["settings"].get("cookidoo_meals") or {"sync": False, "slot": "dinner", "slots": []},
         }
 
     def is_unlocked(self, token: str | None) -> bool:
@@ -809,6 +811,21 @@ class FamilyData:
             self.data["settings"]["chore_notify"] = {"parents": parents, "every": clean_every(cn.get("every"))}
             if not parents:
                 self.data["chore_queue"] = []
+        if raw.get("meal_mode") in ("day", "slots"):
+            # meal plan by day (like Cookidoo's planner) or by Breakfast / Lunch / Dinner / Snack
+            self.data["settings"]["meal_mode"] = raw["meal_mode"]
+        if isinstance(raw.get("cookidoo_meals"), dict):
+            # meal plan ⇄ Cookidoo planner (see meal_sync.py)
+            cm = raw["cookidoo_meals"]
+            slots = [_text(x, 30).lower() for x in (cm.get("slots") or []) if _text(x, 30)][:8]
+            self.data["settings"]["cookidoo_meals"] = {
+                "sync": bool(cm.get("sync")),
+                "slot": _text(cm.get("slot"), 30).lower() or "dinner",
+                "slots": slots,
+            }
+            sync = getattr(self, "cookidoo_meals", None)
+            if sync is not None and cm.get("sync"):
+                self.hass.async_create_task(sync.poll())
         if isinstance(raw.get("screen"), dict):
             self.data["settings"]["screen"] = clean_screen(raw["screen"])
             if self.on_screen_change:
@@ -1062,8 +1079,14 @@ class FamilyData:
 
     # -------------------------------------------------------------- meals
 
-    async def set_meal(self, day: str, slot: str, text: str, recipe: dict[str, Any] | None = None) -> None:
-        """Plan a meal: typed text, or a picked recipe (its name is the text)."""
+    async def set_meal(
+        self, day: str, slot: str, text: str, recipe: dict[str, Any] | None = None, push: bool = True
+    ) -> None:
+        """Plan a meal: typed text, or a picked recipe (its name is the text).
+
+        With the Cookidoo meal sync on, a recipe meal planned or removed here is sent
+        to Cookidoo's planner (push=False: the change came from Cookidoo).
+        """
         day = _date(day, "date")
         slot = _text(slot, 30).lower()
         if not slot:
@@ -1082,6 +1105,7 @@ class FamilyData:
                 self.data["meals"].pop(day, None)
         # keep the recipe only while the meal is that recipe (a typed change unlinks it)
         old = (linked.get(day) or {}).get(slot)
+        before = dict(old) if old else None
         if rec:
             linked.setdefault(day, {})[slot] = rec
         elif old and (not text or text != old.get("name")):
@@ -1089,6 +1113,15 @@ class FamilyData:
             if not linked[day]:
                 linked.pop(day, None)
         await self._commit("meals")
+        sync = getattr(self, "cookidoo_meals", None)
+        if push and sync is not None:
+            after = (linked.get(day) or {}).get(slot)
+            if (before or {}).get("id") != (after or {}).get("id"):
+                self.hass.async_create_task(sync.meal_changed(day, before, dict(after) if after else None))
+
+    async def save_quiet(self) -> None:
+        """Save without telling the cards (bookkeeping only)."""
+        await self._store.async_save(self.data)
 
     def meal_recipe(self, day: str, slot: str) -> dict[str, Any] | None:
         return (self.data.get("meal_recipes", {}).get(_date(day, "date")) or {}).get(_text(slot, 30).lower())

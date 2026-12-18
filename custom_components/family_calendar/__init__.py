@@ -28,6 +28,7 @@ from .arrive import ArrivalReminders
 from .bell import DoorbellActions
 from .chorenotify import ChoreDigest
 from .const import DOMAIN, FRONTEND_FILE, FRONTEND_URL, PLATFORMS, VERSION
+from .meal_sync import CookidooMeals
 from .photos import FOLDER as PHOTO_FOLDER, URL as PHOTO_URL
 from .store import FamilyData
 from .websocket import async_register_websocket
@@ -97,6 +98,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: FamilyConfigEntry) -> bo
         await data.async_refresh_cal_breaks()
 
     entry.async_on_unload(async_track_time_interval(hass, _breaks, timedelta(minutes=30)))
+
+    # optional: meal plan ⇄ Cookidoo planner (Settings → Meals); does nothing while off
+    meals_sync = CookidooMeals(hass, data)
+    data.cookidoo_meals = meals_sync
+
+    async def _meals(_now=None) -> None:
+        await meals_sync.poll()
+
+    entry.async_on_unload(async_track_time_interval(hass, _meals, timedelta(minutes=5)))
+    entry.async_on_unload(async_at_started(hass, _meals))
 
     entry.async_on_unload(async_at_started(hass, _fill_phones))
 
