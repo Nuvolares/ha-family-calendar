@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.26.1";
+const VERSION = "0.27.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -2057,7 +2057,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       html += `<div class="mday ${key === today ? "today" : ""}"><span>${esc(this._fmt(d, { weekday: "short" }))}</span><b>${d.getDate()}</b></div>`;
       html += slots.map((sl) => {
         const v = meals[sl.toLowerCase()] || "";
-        return `<div class="meal ${v ? "" : "empty"} ${key === today ? "today" : ""}" data-a="meal" data-day="${key}" data-slot="${esc(sl)}">${v ? esc(v) : "+"}</div>`;
+        const hat = v && this._mealRecipe(key, sl) ? `<ha-icon class="mhat" icon="mdi:chef-hat"></ha-icon>` : "";
+        return `<div class="meal ${v ? "" : "empty"} ${key === today ? "today" : ""}" data-a="meal" data-day="${key}" data-slot="${esc(sl)}">${v ? hat + esc(v) : "+"}</div>`;
       }).join("");
     }
     return this._toolbar(title, false) + html + "</div>";
@@ -3082,6 +3083,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   async _onDialogAction(a, el, e) {
     const d = el.dataset || {};
     const f = this._form;
+    if (a.startsWith("meal-")) return this._mealAction(a, el);
     switch (a) {
       case "close": this._closeDialog(); return;
       case "pick-member": {
@@ -3353,6 +3355,18 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   async _submit(form) {
     // Forms: card "add item" (in the card), dialog "meal", dialog "list".
     const kind = form.dataset.form;
+    if (kind === "meal-search") {
+      const m = this._meal;
+      m.query = form.querySelector("[name=q]").value.trim();
+      if (!m.query) return;
+      m.busy = "search";
+      m.msg = "";
+      this._renderMeal();
+      try { m.results = (await this._ws("recipes/search", { query: m.query })).recipes; } catch (err) { m.results = []; m.msg = err?.message || String(err); }
+      m.busy = "";
+      this._renderMeal();
+      return;
+    }
     if (kind === "meal") {
       const text = form.querySelector("[name=text]").value;
       await this._call("meal/set", { date: this._form.day, slot: this._form.slot.toLowerCase(), text }).catch(() => {});
@@ -3913,12 +3927,152 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   async _openMeal(day, slot) {
     if (!(await this._guard("meals"))) return;
-    const cur = this._data.meals[day]?.[slot.toLowerCase()] || "";
     this._form = { type: "meal", day, slot };
+    this._meal = { day, slot, tab: "recent", available: null, recent: null, collections: null, results: null, query: "", busy: "", msg: "" };
     this._dlgFocused = false;
-    this._showDialog(this._head(`${slot} · ${this._fmt(parseYmd(day), { weekday: "long", month: "short", day: "numeric" })}`)
-      + `<form class="db form" data-form="meal"><div class="row"><input name="text" class="big" placeholder="What's cooking?" value="${esc(cur)}" autofocus autocomplete="off"></div>
-        <div class="df"><span class="grow"></span>${cur ? `<button class="pill" type="button" data-a="close">Cancel</button>` : ""}<button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>`);
+    this._renderMeal();
+    // Recent works without Cookidoo; recipes only when the Cookidoo integration is there.
+    const [status, recent] = await Promise.all([
+      this._ws("recipes/status").catch(() => ({ available: false })),
+      this._ws("recipes/recent").catch(() => []),
+    ]);
+    if (this._form?.type !== "meal") return;
+    Object.assign(this._meal, { available: !!status?.available, recent: recent || [] });
+    this._renderMeal();
+  }
+
+  /** A read-only family_calendar action without toasts or PIN prompts (recipes). */
+  async _ws(action, data = {}) {
+    const res = await this._hass.callWS({ type: `${WS}/action`, action, data });
+    return res.result;
+  }
+
+  _mealRecipe(day, slot) {
+    return this._data.meal_recipes?.[day]?.[slot.toLowerCase()] || null;
+  }
+
+  /** Lists the ingredients can go to: shopping lists first, the last one used preselected. */
+  _mealLists() {
+    const lists = this._todoVisible();
+    const shop = lists.filter((x) => !this._listPeople(x));
+    const order = [...shop, ...lists.filter((x) => !shop.includes(x))];
+    let last = "";
+    try { last = localStorage.getItem("fc-meal-list") || ""; } catch { /* ignore */ }
+    return { order, pick: order.find((x) => x.entity === last)?.entity || order[0]?.entity || "" };
+  }
+
+  _renderMeal() {
+    const m = this._meal;
+    if (!m || this._form?.type !== "meal") return;
+    const cur = this._data.meals[m.day]?.[m.slot.toLowerCase()] || "";
+    const rec = this._mealRecipe(m.day, m.slot);
+    const card = (r, attrs) => `<button class="rcp" type="button" data-a="meal-pick" ${attrs}>
+        ${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="noimg"><ha-icon icon="mdi:silverware-fork-knife"></ha-icon></span>`}
+        <span class="rn">${esc(r.name)}</span>${r.minutes ? `<small>${r.minutes} min</small>` : ""}</button>`;
+
+    let planned = "";
+    if (rec) {
+      const { order, pick } = this._mealLists();
+      planned = `<div class="planned">
+          ${rec.image ? `<img src="${esc(rec.image)}" alt="" referrerpolicy="no-referrer">` : ""}
+          <div class="pinfo"><b>${esc(rec.name)}</b>${rec.url ? `<a href="${esc(rec.url)}" target="_blank" rel="noopener">Open recipe</a>` : ""}</div>
+        </div>
+        ${order.length ? `<div class="row ingr"><select name="meal_list">${order.map((x) => `<option value="${esc(x.entity)}" ${x.entity === pick ? "selected" : ""}>${esc(this._todoName(x))}</option>`).join("")}</select>
+          <button class="pill primary" type="button" data-a="meal-ingr" ${m.busy ? "disabled" : ""}><ha-icon icon="mdi:cart-plus"></ha-icon>${m.busy === "ingr" ? "Adding…" : "Add ingredients"}</button></div>
+          <div class="hint">Each ingredient says how much is for this recipe. Items already on the list get the recipe added to their note.</div>` : ""}`;
+    }
+
+    const tabs = [["recent", "Recent"]];
+    if (m.available) tabs.push(["collections", "Collections"], ["search", "Search"]);
+    let body = "";
+    if (m.tab === "recent") {
+      if (m.recent === null) body = `<div class="hint">Loading…</div>`;
+      else if (!m.recent.length) body = `<div class="hint">Meals you plan show up here, so you can pick them again.</div>`;
+      else body = `<div class="rgrid">${m.recent.map((r, i) => r.recipe
+        ? card({ ...r.recipe, name: r.text }, `data-src="recent" data-i="${i}"`)
+        : `<button class="rcp text" type="button" data-a="meal-pick" data-src="recent" data-i="${i}"><span class="noimg"><ha-icon icon="mdi:pencil-outline"></ha-icon></span><span class="rn">${esc(r.text)}</span></button>`).join("")}</div>`;
+    } else if (m.tab === "collections") {
+      if (m.collections === null) body = `<div class="hint">Loading your Cookidoo collections…</div>`;
+      else if (!m.collections.length) body = `<div class="hint">No collections in Cookidoo yet. Tip: make one called “Favorites”, it is listed first.</div>`;
+      else body = m.collections.map((c, ci) => `<div class="sec">${esc(c.name)}</div><div class="rgrid">${c.recipes.map((r, i) => card(r, `data-src="col" data-c="${ci}" data-i="${i}"`)).join("")}</div>`).join("");
+    } else {
+      body = `<form class="row rsearch" data-form="meal-search"><input name="q" placeholder="Search Cookidoo recipes" value="${esc(m.query)}" autocomplete="off" enterkeyhint="search">
+          <button class="pill" type="submit" ${m.busy ? "disabled" : ""}><ha-icon icon="mdi:magnify"></ha-icon>Search</button></form>`
+        + (m.busy === "search" ? `<div class="hint">Searching…</div>`
+          : m.results === null ? "" : m.results.length ? `<div class="rgrid">${m.results.map((r, i) => card(r, `data-src="search" data-i="${i}"`)).join("")}</div>` : `<div class="hint">Nothing found.</div>`);
+    }
+
+    this._showDialog(this._head(`${m.slot} · ${this._fmt(parseYmd(m.day), { weekday: "long", month: "short", day: "numeric" })}`)
+      + `<div class="db mealdlg">
+        <form class="form" data-form="meal"><div class="row"><input name="text" class="big" placeholder="Type a meal" value="${esc(cur)}" autofocus autocomplete="off">
+          <button class="pill primary" type="submit"><ha-icon icon="mdi:check"></ha-icon>Save</button></div></form>
+        ${planned}
+        ${m.msg ? `<div class="hint">${esc(m.msg)}</div>` : ""}
+        <div class="mtabs">${tabs.map(([k, l]) => `<button class="pill ${m.tab === k ? "on" : ""}" type="button" data-a="meal-tab" data-v="${k}">${l}</button>`).join("")}</div>
+        ${m.available === false ? `<div class="hint">Recipes from Cookidoo show up here when the Cookidoo integration is set up. Typing a meal always works.</div>` : ""}
+        ${body}
+      </div>
+      <div class="df"><span class="grow"></span>${cur ? `<button class="pill danger" type="button" data-a="meal-clear">Clear</button>` : ""}<button class="pill" type="button" data-a="close">Done</button></div>`, true);
+  }
+
+  async _mealAction(a, el) {
+    const m = this._meal;
+    const d = el.dataset || {};
+    if (!m) return;
+    if (a === "meal-tab") {
+      m.tab = d.v;
+      m.msg = "";
+      this._renderMeal();
+      if (d.v === "collections" && m.collections === null) {
+        try { m.collections = await this._ws("recipes/collections"); } catch (err) { m.collections = []; m.msg = err?.message || String(err); }
+        this._renderMeal();
+      }
+      return;
+    }
+    if (a === "meal-clear") {
+      await this._call("meal/set", { date: m.day, slot: m.slot.toLowerCase(), text: "" }).catch(() => {});
+      this._closeDialog();
+      return;
+    }
+    if (a === "meal-pick") {
+      const src = d.src, i = Number(d.i);
+      let text = "", recipe = null;
+      if (src === "recent") { const r = m.recent[i]; text = r.text; recipe = r.recipe; }
+      else if (src === "col") { recipe = m.collections[Number(d.c)].recipes[i]; }
+      else { recipe = m.results[i]; }
+      if (recipe) recipe = { id: recipe.id, name: recipe.name, url: recipe.url || "", image: recipe.image || "" };
+      const slot = m.slot.toLowerCase();
+      try {
+        await this._call("meal/set", { date: m.day, slot, text: text || recipe?.name || "", recipe });
+      } catch { return; }
+      // show it right away; the next fetch brings the same
+      (this._data.meals[m.day] ||= {})[slot] = text || recipe.name;
+      this._data.meal_recipes ||= {};
+      if (recipe) (this._data.meal_recipes[m.day] ||= {})[slot] = recipe;
+      else if (this._data.meal_recipes[m.day]) delete this._data.meal_recipes[m.day][slot];
+      if (!recipe) { this._closeDialog(); return; }
+      m.msg = "";
+      this._renderMeal();
+      return;
+    }
+    if (a === "meal-ingr") {
+      const entity = this._dlg?.querySelector("[name=meal_list]")?.value;
+      if (!entity) return;
+      try { localStorage.setItem("fc-meal-list", entity); } catch { /* ignore */ }
+      m.busy = "ingr";
+      this._renderMeal();
+      try {
+        const r = await this._call("meal/ingredients", { date: m.day, slot: m.slot.toLowerCase(), entity });
+        const name = this._todoName(this._todoAll().find((x) => x.entity === entity) || { entity });
+        m.msg = r.added || r.updated
+          ? `${r.added} added to ${name}${r.updated ? `, ${r.updated} already there (recipe added to their note)` : ""}.`
+          : `Everything for this recipe is on ${name} already.`;
+      } catch (err) {
+        m.msg = err?.message || String(err);
+      }
+      m.busy = "";
+      this._renderMeal();
+    }
   }
 
   /** List settings → Arrival reminder: zones and the people whose phones get the list there. */
@@ -4885,6 +5039,7 @@ ha-card.is-panel { border-radius:0; }
 .mday.today { background:var(--fc-accent); color:#fff; }
 .mday.today b { color:#fff; }
 .meal { background:var(--fc-tint); border-radius:12px; padding:10px; min-height:56px; cursor:pointer; font-weight:600; font-size:14px; display:flex; align-items:center; word-break:break-word; }
+.meal .mhat { --mdc-icon-size:16px; margin-right:6px; color:var(--fc-accent); flex:none; }
 .meal.empty { justify-content:center; color:var(--fc-muted); font-weight:400; font-size:20px; opacity:.5; }
 .meal.today { box-shadow:inset 0 0 0 1px var(--fc-accent); }
 
@@ -5218,6 +5373,22 @@ const DIALOG_STYLE = `
   .dlg, .dlg.wide { width:100%; border-radius:22px 22px 0 0; max-height:100%; }
   .form .lbl { width:64px; }
 }
+/* meal picker */
+.mealdlg .row { display:flex; gap:8px; align-items:center; }
+.mealdlg .row input, .mealdlg .row select { flex:1; min-width:0; }
+.mtabs { display:flex; gap:6px; margin:14px 0 6px; flex-wrap:wrap; }
+.rgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:10px; padding:4px 0 8px; }
+.rcp { border:none; background:var(--fc-tint); color:var(--fc-text); border-radius:14px; padding:0 0 8px; cursor:pointer; font:inherit; text-align:left; display:flex; flex-direction:column; overflow:hidden; }
+.rcp img, .rcp .noimg { width:100%; aspect-ratio:4/3; object-fit:cover; display:flex; align-items:center; justify-content:center; background:var(--fc-soft); }
+.rcp .noimg ha-icon { --mdc-icon-size:28px; color:var(--fc-muted); }
+.rcp.text .noimg { aspect-ratio:auto; height:44px; }
+.rcp .rn { font-size:13px; font-weight:600; padding:6px 8px 0; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.rcp small { color:var(--fc-muted); font-size:11px; padding:2px 8px 0; }
+.planned { display:flex; gap:12px; align-items:center; margin:12px 0 8px; padding:10px; border-radius:14px; background:var(--fc-soft); }
+.planned img { width:72px; height:54px; object-fit:cover; border-radius:10px; flex:none; }
+.planned .pinfo { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.planned a { color:var(--fc-accent); font-size:13px; }
+.ingr { margin-top:6px; }
 /* 16px+ text in fields: phones don't zoom in when you tap them */
 .addrow input, .form input, .form select, .form textarea { font-size:16px; }
 .dlg { max-height:calc(100% - 32px); }

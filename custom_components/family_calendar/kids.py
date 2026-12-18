@@ -48,6 +48,6 @@ def may(action: str, limits: dict[str, Any] | None) -> bool:
     limits = {**defaults(), **(limits or {})}
     if action in EVENT_ACTIONS:
         return bool(limits["events"])
-    if action == "meal/set":
+    if action in ("meal/set", "meal/ingredients"):
         return limits["meals"] == "edit"
     return True

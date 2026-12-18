@@ -14,9 +14,13 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
+from homeassistant.components.todo import TodoListEntityFeature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.util import dt as dt_util
 
+from . import recipes
 from .const import DOMAIN, SIGNAL_UPDATED, VERSION
 from .devices import hass_phones_by_user
 from .doodles import DoodleError
@@ -48,6 +52,7 @@ ACTION_LOCK = {
     "event/update": "events",
     "event/delete": "events",
     "meal/set": "meals",
+    "meal/ingredients": "meals",
     "doodle/delete": "doodles",
 }
 
@@ -104,6 +109,51 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
 
     connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATED, forward)
     connection.send_result(msg["id"])
+
+
+async def _recipes(coro: Any) -> Any:
+    try:
+        return await coro
+    except recipes.RecipesUnavailable as err:
+        raise FamilyError(f"{err}. You can still type the meal.") from err
+
+
+async def _add_ingredients(data: FamilyData, day: str, slot: str, entity: str) -> dict[str, Any]:
+    """Put a planned recipe's ingredients on a to-do list, each noting how much is for that recipe."""
+    rec = data.meal_recipe(day, slot)
+    if not rec:
+        raise FamilyError("This meal was typed in, so there are no ingredients to add")
+    hass = data.hass
+    state = hass.states.get(entity) if entity.startswith("todo.") else None
+    if state is None:
+        raise FamilyError("Pick the shopping list for the ingredients")
+    info = await _recipes(recipes.details(hass, rec["id"]))
+    try:
+        return await _write_ingredients(hass, entity, state, rec, info)
+    except HomeAssistantError as err:
+        raise FamilyError(f"Could not change the list: {err}") from err
+
+
+async def _write_ingredients(hass: HomeAssistant, entity: str, state: Any, rec: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
+    resp = await hass.services.async_call(
+        "todo", "get_items", {"entity_id": entity}, blocking=True, return_response=True
+    )
+    items = (resp or {}).get(entity, {}).get("items", [])
+    notes = bool(int(state.attributes.get("supported_features", 0)) & TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM)
+    added = updated = 0
+    for op in recipes.plan_ingredients(info["ingredients"], info["name"], info.get("url") or rec.get("url"), items):
+        if op["op"] == "add":
+            payload = {"entity_id": entity, "item": op["item"]}
+            if notes:
+                payload["description"] = op["description"]
+            await hass.services.async_call("todo", "add_item", payload, blocking=True)
+            added += 1
+        elif notes:
+            await hass.services.async_call(
+                "todo", "update_item", {"entity_id": entity, "item": op["uid"], "description": op["description"]}, blocking=True
+            )
+            updated += 1
+    return {"added": added, "updated": updated}
 
 
 async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
@@ -211,7 +261,19 @@ async def _run(data: FamilyData, action: str, p: dict[str, Any]) -> Any:
         case "source/delete":
             return await data.delete_source(p.get("entity", ""))
         case "meal/set":
-            return await data.set_meal(p.get("date", ""), p.get("slot", ""), p.get("text", ""))
+            return await data.set_meal(p.get("date", ""), p.get("slot", ""), p.get("text", ""), p.get("recipe"))
+        # Recipes (optional, read only from Cookidoo); "recent" works without Cookidoo.
+        case "recipes/status":
+            return {"available": recipes.available(data.hass)}
+        case "recipes/recent":
+            today = dt_util.now().date().isoformat()
+            return recipes.recent_meals(data.data["meals"], data.data.get("meal_recipes", {}), today)
+        case "recipes/search":
+            return await _recipes(recipes.search(data.hass, str(p.get("query", "")), int(p.get("page") or 0)))
+        case "recipes/collections":
+            return await _recipes(recipes.collections(data.hass))
+        case "meal/ingredients":
+            return await _add_ingredients(data, p.get("date", ""), p.get("slot", ""), str(p.get("entity", "")))
     raise FamilyError(f"Unknown action '{action}'")
 
 

@@ -71,6 +71,20 @@ def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def _clean_recipe(raw: Any) -> dict[str, Any] | None:
+    """A picked recipe as stored with a meal: id, name, link and picture (only https)."""
+    if not isinstance(raw, dict) or not raw.get("id") or not raw.get("name"):
+        return None
+    url = _text(raw.get("url"), 300)
+    image = _text(raw.get("image"), 400)
+    return {
+        "id": _text(raw.get("id"), 40),
+        "name": _text(raw.get("name"), 200),
+        "url": url if url.startswith("https://") else "",
+        "image": image if image.startswith("https://") else "",
+    }
+
+
 def _text(value: Any, limit: int = MAX_TEXT) -> str:
     return str(value or "").strip()[:limit]
 
@@ -118,6 +132,8 @@ def _default() -> dict[str, Any]:
         # "Draw a Doodle": drawings as strokes (newest first), so screens can play them back.
         "doodles": [],
         "meals": {},
+        # The recipe behind a meal, when it was picked from Cookidoo: {day: {slot: {id, name, url, image}}}.
+        "meal_recipes": {},
         # Per-calendar settings for the other HA calendars (Google, CalDAV, ...).
         # Every calendar shows up automatically; these only override name/color/owner/hidden.
         "sources": [],
@@ -1046,20 +1062,36 @@ class FamilyData:
 
     # -------------------------------------------------------------- meals
 
-    async def set_meal(self, day: str, slot: str, text: str) -> None:
+    async def set_meal(self, day: str, slot: str, text: str, recipe: dict[str, Any] | None = None) -> None:
+        """Plan a meal: typed text, or a picked recipe (its name is the text)."""
         day = _date(day, "date")
         slot = _text(slot, 30).lower()
         if not slot:
             raise FamilyError("Missing meal slot")
         meals = self.data["meals"].setdefault(day, {})
+        linked = self.data.setdefault("meal_recipes", {})
         text = _text(text, 200)
+        rec = _clean_recipe(recipe)
+        if rec and not text:
+            text = rec["name"]
         if text:
             meals[slot] = text
         else:
             meals.pop(slot, None)
             if not meals:
                 self.data["meals"].pop(day, None)
+        # keep the recipe only while the meal is that recipe (a typed change unlinks it)
+        old = (linked.get(day) or {}).get(slot)
+        if rec:
+            linked.setdefault(day, {})[slot] = rec
+        elif old and (not text or text != old.get("name")):
+            linked[day].pop(slot, None)
+            if not linked[day]:
+                linked.pop(day, None)
         await self._commit("meals")
+
+    def meal_recipe(self, day: str, slot: str) -> dict[str, Any] | None:
+        return (self.data.get("meal_recipes", {}).get(_date(day, "date")) or {}).get(_text(slot, 30).lower())
 
     # ------------------------------------------------------------ the card
 
@@ -1087,5 +1119,6 @@ class FamilyData:
             # Doodles without their strokes; the card loads those with doodle/get.
             "doodles": [{**{k: d[k] for k in ("id", "created", "by", "to", "bg", "aspect")}, "png": bool(d["png"])} for d in self.doodles.index[:GALLERY]],
             "meals": {k: v for k, v in self.data["meals"].items() if start <= k < end},
+            "meal_recipes": {k: v for k, v in self.data.get("meal_recipes", {}).items() if start <= k < end},
             "sources": self.sources,
         }

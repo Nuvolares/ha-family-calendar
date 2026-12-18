@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.0 – 2026-12-18
+
+- **Pick meals from recipes:** tapping a meal now offers **Recent** (meals you planned lately, always there), and with the Cookidoo integration set up also your **Cookidoo collections** (a "Favorites" collection first) and **Search** of all Cookidoo recipes. Typing a meal works as before.
+- **Add ingredients:** a meal picked from a recipe can put its ingredients on a shopping list, each noting how much is for that recipe ("1/4 gal for Tomato soup"). Items already on the list get the recipe added to their note.
+- Optional all the way: without Cookidoo (or when it's down) nothing breaks, and Cookidoo is only read.
+
 ## 0.26.1 – 2026-12-09
 
 - **Chores are added in one place:** the + button is gone from Chores → Today (that view is for checking off); add chores in the list, now simply called **Chores** (Today · Chores · Rewards).
