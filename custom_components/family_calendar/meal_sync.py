@@ -75,8 +75,10 @@ def diff(
       to_fc:     [(day, recipe)]      planned in the Cookidoo app → add to the meal plan
       from_fc:   [(day, slot, id)]    removed in the Cookidoo app → remove from the meal plan
       to_ck:     [(day, recipe)]      in the meal plan but never sent → add to Cookidoo
+      from_ck:   [(day, id)]          removed from the meal plan while the sync was not
+                                      running (restart, Cookidoo down) → remove in Cookidoo
     """
-    to_fc, from_fc, to_ck = [], [], []
+    to_fc, from_fc, to_ck, from_ck = [], [], [], []
     for day in days:
         ck = now.get(day, [])
         ck_ids = [r["id"] for r in ck]
@@ -91,7 +93,10 @@ def diff(
                 from_fc.append((day, slot, rec["id"]))
             elif rec["id"] not in before and rec["id"] not in ck_ids:
                 to_ck.append((day, rec))
-    return {"to_fc": to_fc, "from_fc": from_fc, "to_ck": to_ck}
+        for rid in dict.fromkeys(ck_ids):
+            if rid in before and rid not in fc_ids:
+                from_ck.append((day, rid))
+    return {"to_fc": to_fc, "from_fc": from_fc, "to_ck": to_ck, "from_ck": from_ck}
 
 
 def still_planned(recipe_id: str, fc_recipes: dict[str, dict[str, dict[str, Any]]], from_day: str) -> bool:
@@ -253,6 +258,8 @@ class CookidooMeals:
                         self.last_error = str(err)
             for day, rec in todo["to_ck"]:
                 self.state["outbox"].append({"op": "add", "day": day, "id": rec["id"]})
+            for day, rid in todo["from_ck"]:
+                self.state["outbox"].append({"op": "remove", "day": day, "id": rid})
             self.state["seen"] = {d: [r["id"] for r in now.get(d, [])] for d in days if now.get(d)}
             await self._flush()
             if todo["to_fc"] or todo["from_fc"]:

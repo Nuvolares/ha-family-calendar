@@ -17,7 +17,7 @@ PIE = {"id": "r2", "name": "Pie", "url": "", "image": ""}
 
 def test_planned_in_the_cookidoo_app_comes_to_the_meal_plan():
     out = ms.diff({}, {}, {D: [SOUP]}, [D])
-    assert out == {"to_fc": [(D, SOUP)], "from_fc": [], "to_ck": []}
+    assert out == {"to_fc": [(D, SOUP)], "from_fc": [], "to_ck": [], "from_ck": []}
 
 
 def test_removed_in_the_cookidoo_app_leaves_the_meal_plan():
@@ -32,12 +32,12 @@ def test_planned_here_and_never_sent_goes_to_cookidoo():
 
 def test_in_step_means_nothing_to_do():
     out = ms.diff({D: {"dinner": SOUP}}, {D: ["r1"]}, {D: [SOUP]}, [D])
-    assert out == {"to_fc": [], "from_fc": [], "to_ck": []}
+    assert out == {"to_fc": [], "from_fc": [], "to_ck": [], "from_ck": []}
 
 
 def test_removed_here_is_not_brought_back():
     # removed in the meal plan and already removed in Cookidoo (seen updated on send)
-    assert ms.diff({}, {}, {}, [D]) == {"to_fc": [], "from_fc": [], "to_ck": []}
+    assert ms.diff({}, {}, {}, [D]) == {"to_fc": [], "from_fc": [], "to_ck": [], "from_ck": []}
 
 
 def test_pick_slot_dinner_or_next_free():
@@ -63,3 +63,9 @@ def test_new_key_by_day():
     assert ms.new_key({}) == "m1"
     assert ms.new_key({"m1": "Soup", "dinner": "Tacos"}) == "m2"
     assert ms.new_key({"m1": "Soup", "m2": ""}) == "m2"
+
+
+def test_removed_here_while_not_running_is_removed_in_cookidoo():
+    # both sides had it last time; now only Cookidoo has it
+    out = ms.diff({}, {D: ["r1"]}, {D: [SOUP]}, [D])
+    assert out["from_ck"] == [(D, "r1")] and not out["to_fc"] and not out["from_fc"]

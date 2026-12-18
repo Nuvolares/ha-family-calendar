@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.2 – 2026-12-18
+
+- **Cookidoo week planner:** a meal removed from the meal plan while the sync could not run (during a restart, or while Cookidoo was unreachable) is now also removed from Cookidoo's planner at the next check, instead of staying there.
+
 ## 0.28.1 – 2026-12-18
 
 - **Add ingredients can be undone:** items the *Add ingredients* button puts on a shopping list come off again when you remove that meal or pick a different recipe for it (items that were already on the list just lose that recipe's note).
