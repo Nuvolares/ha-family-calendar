@@ -114,6 +114,43 @@ def plan_ingredients(
     return ops
 
 
+def strip_note(description: str, note: str) -> str:
+    """Take one recipe's part out of an item's note ('2 for [Pie](…) + 1 for [Soup](…)')."""
+    desc = description or ""
+    for piece in (f" + {note}", f"{note} + ", note):
+        if note and piece in desc:
+            return desc.replace(piece, "", 1).strip()
+    return desc
+
+
+def plan_undo(items: list[dict[str, Any]], added: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Undo what "Add ingredients" did for a meal that was removed.
+
+    `added` is what was written: [{'name', 'note', 'new'}]. An item that was added
+    and still carries only that note is removed; for one that was there already
+    (or got other notes since), only this recipe's part of the note goes.
+    Items you renamed or rewrote are left alone.
+    """
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for i in items:
+        by_name.setdefault(norm(i["summary"]), []).append(i)
+    ops: list[dict[str, Any]] = []
+    for a in added:
+        note = a.get("note") or ""
+        for item in by_name.get(norm(a.get("name", "")), []):
+            desc = item.get("description") or ""
+            if not note or note not in desc:
+                continue
+            rest = strip_note(desc, note)
+            if a.get("new") and not rest:
+                ops.append({"op": "remove", "uid": item["uid"]})
+            else:
+                ops.append({"op": "update", "uid": item["uid"], "description": rest})
+            break
+    return ops
+
+
 # ------------------------------------------------------------------ Cookidoo
 
 

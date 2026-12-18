@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.1 – 2026-12-18
+
+- **Add ingredients can be undone:** items the *Add ingredients* button puts on a shopping list come off again when you remove that meal or pick a different recipe for it (items that were already on the list just lose that recipe's note).
+- **Meal dialog on phones:** the close button and the bottom buttons stay on screen while you scroll, and the dialog no longer slides sideways.
+
 ## 0.28.0 – 2026-12-18
 
 - **Meal plan by day:** each day lists its meals (one or more), + adds another. That's the new default and matches Cookidoo's planner; Settings → Meals → *Plan* switches back to Breakfast, Lunch, Dinner, Snack. Meals you planned before still show.

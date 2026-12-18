@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.28.0";
+const VERSION = "0.28.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -5503,6 +5503,14 @@ const DIALOG_STYLE = `
 /* 16px+ text in fields: phones don't zoom in when you tap them */
 .addrow input, .form input, .form select, .form textarea { font-size:16px; }
 .dlg { max-height:calc(100% - 32px); }
+/* phones: never wider than the screen, and the close button and the bottom buttons stay in reach while it scrolls */
+.dlg { overflow-x:hidden; overscroll-behavior:contain; }
+.mealdlg * { min-width:0; max-width:100%; box-sizing:border-box; }
+.dlg .dh { position:sticky; top:0; z-index:3; background:var(--card-background-color, #1c1c1e); }
+.dlg .df { position:sticky; bottom:0; z-index:3; background:var(--card-background-color, #1c1c1e); }
+.dlg .dh h3 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dlg .dh .ib { flex:none; }
+.mealdlg .planned b { overflow-wrap:anywhere; }
 `;
 
 if (globalThis.customElements && !customElements.get(CARD)) {

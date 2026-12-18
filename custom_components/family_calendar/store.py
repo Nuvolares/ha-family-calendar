@@ -1107,17 +1107,47 @@ class FamilyData:
         old = (linked.get(day) or {}).get(slot)
         before = dict(old) if old else None
         if rec:
+            if old and old.get("id") == rec["id"] and old.get("added"):
+                rec["added"] = old["added"]  # same recipe again: still remember what was added
             linked.setdefault(day, {})[slot] = rec
         elif old and (not text or text != old.get("name")):
             linked[day].pop(slot, None)
             if not linked[day]:
                 linked.pop(day, None)
         await self._commit("meals")
+        after_rec = (linked.get(day) or {}).get(slot)
+        if before and before.get("added") and (before.get("id") != (after_rec or {}).get("id")):
+            # the meal's recipe went: take off what "Add ingredients" put on the list
+            self.hass.async_create_task(self._undo_ingredients(before))
         sync = getattr(self, "cookidoo_meals", None)
         if push and sync is not None:
             after = (linked.get(day) or {}).get(slot)
             if (before or {}).get("id") != (after or {}).get("id"):
                 self.hass.async_create_task(sync.meal_changed(day, before, dict(after) if after else None))
+
+    async def _undo_ingredients(self, rec: dict[str, Any]) -> None:
+        from . import recipes  # noqa: PLC0415
+
+        added = rec.get("added") or {}
+        entity = added.get("entity", "")
+        if not entity.startswith("todo.") or self.hass.states.get(entity) is None:
+            return
+        try:
+            resp = await self.hass.services.async_call(
+                "todo", "get_items", {"entity_id": entity}, blocking=True, return_response=True
+            )
+            items = (resp or {}).get(entity, {}).get("items", [])
+            ops = recipes.plan_undo(items, added.get("items") or [])
+            gone = [o["uid"] for o in ops if o["op"] == "remove"]
+            if gone:
+                await self.hass.services.async_call("todo", "remove_item", {"entity_id": entity, "item": gone}, blocking=True)
+            for o in ops:
+                if o["op"] == "update":
+                    await self.hass.services.async_call(
+                        "todo", "update_item", {"entity_id": entity, "item": o["uid"], "description": o["description"]}, blocking=True
+                    )
+        except Exception:  # noqa: BLE001 - the list may be gone; the meal is removed either way
+            _LOGGER.warning("Could not take the ingredients of %s off %s", rec.get("name"), entity, exc_info=True)
 
     async def save_quiet(self) -> None:
         """Save without telling the cards (bookkeeping only)."""

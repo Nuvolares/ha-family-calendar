@@ -129,9 +129,11 @@ async def _add_ingredients(data: FamilyData, day: str, slot: str, entity: str) -
         raise FamilyError("Pick the shopping list for the ingredients")
     info = await _recipes(recipes.details(hass, rec["id"]))
     try:
-        return await _write_ingredients(hass, entity, state, rec, info)
+        result = await _write_ingredients(hass, entity, state, rec, info)
     except HomeAssistantError as err:
         raise FamilyError(f"Could not change the list: {err}") from err
+    await data.save_quiet()  # remembers what was added, to take it off again with the meal
+    return result
 
 
 async def _write_ingredients(hass: HomeAssistant, entity: str, state: Any, rec: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
@@ -141,7 +143,12 @@ async def _write_ingredients(hass: HomeAssistant, entity: str, state: Any, rec: 
     items = (resp or {}).get(entity, {}).get("items", [])
     notes = bool(int(state.attributes.get("supported_features", 0)) & TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM)
     added = updated = 0
-    for op in recipes.plan_ingredients(info["ingredients"], info["name"], info.get("url") or rec.get("url"), items):
+    written: list[dict[str, Any]] = []
+    url = info.get("url") or rec.get("url")
+    for op in recipes.plan_ingredients(info["ingredients"], info["name"], url, items):
+        before = next((i.get("description") or "" for i in items if i.get("uid") == op.get("uid")), "")
+        note = op["description"][len(before) + 3:] if op["op"] == "update" and before else op["description"]
+        written.append({"name": op["item"], "note": note if notes else "", "new": op["op"] == "add"})
         if op["op"] == "add":
             payload = {"entity_id": entity, "item": op["item"]}
             if notes:
@@ -153,6 +160,7 @@ async def _write_ingredients(hass: HomeAssistant, entity: str, state: Any, rec: 
                 "todo", "update_item", {"entity_id": entity, "item": op["uid"], "description": op["description"]}, blocking=True
             )
             updated += 1
+    rec["added"] = {"entity": entity, "items": written}
     return {"added": added, "updated": updated}
 
 

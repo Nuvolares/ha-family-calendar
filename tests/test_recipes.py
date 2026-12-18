@@ -52,3 +52,36 @@ def test_ticked_off_item_does_not_count():
 def test_same_ingredient_twice_in_a_recipe_is_one_line():
     ops = recipes.plan_ingredients([("garlic", "2"), ("Garlic", "1")], "Soup", None, [])
     assert ops == [{"op": "add", "item": "garlic", "description": "2 + 1 for Soup"}]
+
+
+SOUP_NOTE = "1/4 gal for [Soup](https://x/s)"
+
+
+def test_strip_note_takes_out_only_that_recipe():
+    assert recipes.strip_note(f"2 for [Pie](https://x/p) + {SOUP_NOTE}", SOUP_NOTE) == "2 for [Pie](https://x/p)"
+    assert recipes.strip_note(f"{SOUP_NOTE} + 2 for [Pie](https://x/p)", SOUP_NOTE) == "2 for [Pie](https://x/p)"
+    assert recipes.strip_note(SOUP_NOTE, SOUP_NOTE) == ""
+    assert recipes.strip_note("my own note", SOUP_NOTE) == "my own note"
+
+
+def test_undo_removes_added_items_and_trims_shared_ones():
+    items = [
+        {"uid": "a", "summary": "milk", "description": SOUP_NOTE},
+        {"uid": "b", "summary": "Eggs", "description": "2 for [Pie](https://x/p) + 2 for [Soup](https://x/s)"},
+        {"uid": "c", "summary": "Butter", "description": "the good one"},
+    ]
+    added = [
+        {"name": "milk", "note": SOUP_NOTE, "new": True},
+        {"name": "eggs", "note": "2 for [Soup](https://x/s)", "new": False},
+        {"name": "butter", "note": "1 for [Soup](https://x/s)", "new": True},  # rewritten by you: left alone
+    ]
+    assert recipes.plan_undo(items, added) == [
+        {"op": "remove", "uid": "a"},
+        {"op": "update", "uid": "b", "description": "2 for [Pie](https://x/p)"},
+    ]
+
+
+def test_undo_keeps_an_added_item_that_another_recipe_needs_now():
+    items = [{"uid": "a", "summary": "milk", "description": f"{SOUP_NOTE} + 1 cup for [Pie](https://x/p)"}]
+    ops = recipes.plan_undo(items, [{"name": "milk", "note": SOUP_NOTE, "new": True}])
+    assert ops == [{"op": "update", "uid": "a", "description": "1 cup for [Pie](https://x/p)"}]
