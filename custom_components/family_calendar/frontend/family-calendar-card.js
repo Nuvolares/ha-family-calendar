@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.27.1";
+const VERSION = "0.27.2";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -253,6 +253,18 @@ export function describeRRule(rule, dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu
 /* ------------------------------------------------------------------ */
 /* Misc helpers                                                       */
 /* ------------------------------------------------------------------ */
+
+/** An item's note as safe HTML: text escaped, [name](https://…) links (recipe notes) made tappable. */
+export function noteHtml(description) {
+  const text = String(description || "");
+  const re = /\[([^\]\n]+)\]\((https:\/\/[^)\s]+)\)/g;
+  let out = "", last = 0, m;
+  while ((m = re.exec(text))) {
+    out += esc(text.slice(last, m.index)) + `<a href="${esc(m[2])}" target="_blank" rel="noopener">${esc(m[1])}</a>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
 
 /* "Who" for events in other calendars (Google has no family-member field):
    a last line "👪 Who: Alex, Mia (#k2p9x1)". The "#..." links the copies of one
@@ -2034,7 +2046,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const open = (items || []).filter((i) => i.status !== "completed" && this._itemShown(lst.entity, i));
     const closed = (items || []).filter((i) => i.status === "completed" && this._itemShown(lst.entity, i));
     const row = (i) => `<div class="item ${i.status === "completed" ? "done" : ""}">${canUpdate ? `<button class="cb" data-a="item-toggle" data-id="${esc(i.uid)}"><ha-icon icon="${i.status === "completed" ? "mdi:checkbox-marked-circle" : "mdi:checkbox-blank-circle-outline"}"></ha-icon></button>` : ""}
-      <span class="it">${esc(i.summary)}${i.due ? `<small> · ${esc(String(i.due).slice(0, 10))}</small>` : ""}</span>${this._whoBtn(lst.entity, i, 26)}${canDelete ? `<button class="ib mini" data-a="item-del" data-id="${esc(i.uid)}" title="Remove"><ha-icon icon="mdi:close"></ha-icon></button>` : ""}</div>`;
+      <span class="it">${esc(i.summary)}${i.due ? `<small> · ${esc(String(i.due).slice(0, 10))}</small>` : ""}${i.description ? `<span class="note">${noteHtml(i.description)}</span>` : ""}</span>${this._whoBtn(lst.entity, i, 26)}${canDelete ? `<button class="ib mini" data-a="item-del" data-id="${esc(i.uid)}" title="Remove"><ha-icon icon="mdi:close"></ha-icon></button>` : ""}</div>`;
     return `${tabs}<div class="list scroll">
       <div class="lhead"><h2>${esc(this._todoName(lst))}</h2><button class="ib" data-a="edit-list" data-id="${esc(lst.entity)}" title="Name, icon, hide"><ha-icon icon="mdi:dots-horizontal"></ha-icon></button></div>
       ${canAdd ? `<form class="addrow" data-form="item"><input name="item" placeholder="Add an item…" autocomplete="off" enterkeyhint="done"><button class="pill primary" type="submit"><ha-icon icon="mdi:plus"></ha-icon></button></form>` : ""}
@@ -2371,7 +2383,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const open = (items || []).filter((i) => i.status !== "completed" && this._itemShown(x.entity, i));
     const shown = open.slice(0, 40);
     const rows = items === undefined ? `<div class="none">Loading…</div>`
-      : shown.map((i) => `<div class="item" data-fit>${feat & 4 ? `<button class="cb" data-a="item-toggle" data-id="${esc(i.uid)}" data-list="${esc(x.entity)}"><ha-icon icon="mdi:checkbox-blank-circle-outline"></ha-icon></button>` : ""}<span class="it">${esc(i.summary)}</span>${this._whoBtn(x.entity, i, 22)}</div>`).join("")
+      : shown.map((i) => `<div class="item" data-fit>${feat & 4 ? `<button class="cb" data-a="item-toggle" data-id="${esc(i.uid)}" data-list="${esc(x.entity)}"><ha-icon icon="mdi:checkbox-blank-circle-outline"></ha-icon></button>` : ""}<span class="it">${esc(i.summary)}${i.description ? `<span class="note one">${noteHtml(i.description)}</span>` : ""}</span>${this._whoBtn(x.entity, i, 22)}</div>`).join("")
         || `<div class="none">All done 🎉</div>`;
     const more = `<button class="more" data-a="ov-list" data-id="${esc(x.entity)}" data-extra="${open.length - shown.length}" ${open.length > shown.length ? "" : "hidden"}>+${open.length - shown.length} more</button>`;
     const pills = lists.length > 1 ? `<div class="ovlp">${lists.map((l) => `<button class="pill ${l === x ? "on" : ""}" data-a="ov-lsel" data-id="${esc(l.entity)}"><ha-icon icon="${esc(this._todoIcon(l))}"></ha-icon><span>${esc(this._todoName(l))}</span><span class="cnt">${count(l)}</span></button>`).join("")}</div>` : "";
@@ -5022,6 +5034,10 @@ ha-card.is-panel { border-radius:0; }
 .item { display:flex; align-items:center; gap:8px; padding:6px 4px; border-bottom:1px solid var(--fc-line); }
 .item .it { flex:1; font-size:16px; }
 .item.done .it { text-decoration:line-through; color:var(--fc-muted); }
+.item .note { display:block; font-size:13px; color:var(--fc-muted); margin-top:2px; line-height:1.3; text-decoration:none; }
+.item .note a { color:var(--fc-accent); text-decoration:none; }
+.item .note.one { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
+.item .it { min-width:0; }
 .iwho { display:flex; align-items:center; flex:none; border:none; background:none; padding:2px; cursor:pointer; color:var(--fc-muted); }
 .iwho .av + .av { margin-left:calc(var(--s) * -.3); }
 .iwho .av { box-shadow:0 0 0 2px var(--fc-tint); }

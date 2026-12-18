@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addDays, breakKinds, buildRRule, choreDue, chorePaused, isBreakTitle, daysBetween, describeRRule, easter, holidays, isContiguous, lastDay,
-  doodlePoints, hourRange, newGroupId, layoutColumns, minutesOn, monthGrid, occursOn, parseWho, renderDoodle, withWho, parseRRule, parseWhen, parseYmd, startOfWeek, textOn, themeFor, ymd,
+  doodlePoints, hourRange, noteHtml, newGroupId, layoutColumns, minutesOn, monthGrid, occursOn, parseWho, renderDoodle, withWho, parseRRule, parseWhen, parseYmd, startOfWeek, textOn, themeFor, ymd,
   MONTH_THEMES, THEMES,
 } from "../custom_components/family_calendar/frontend/family-calendar-card.js";
 
@@ -158,4 +158,11 @@ test("monthly chores and school breaks", () => {
   assert.ok(!chorePaused("vacation", school) && chorePaused("vacation", away));
   assert.ok(!chorePaused("only", school) && chorePaused("only", none) && chorePaused("only", away));
   assert.ok(!chorePaused("", away));
+});
+
+test("item notes: recipe links are tappable, everything else is escaped", () => {
+  assert.equal(noteHtml("1/4 gal for [Soup](https://x.com/r1)"), '1/4 gal for <a href="https://x.com/r1" target="_blank" rel="noopener">Soup</a>');
+  assert.equal(noteHtml("3 for [A](https://a/1) + 2 for [B](https://b/2)").match(/<a /g).length, 2);
+  assert.equal(noteHtml("[x](javascript:alert(1)) <b>"), "[x](javascript:alert(1)) &lt;b&gt;");
+  assert.equal(noteHtml(null), "");
 });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.2 – 2026-12-18
+
+- **Item notes on lists:** the Lists page shows each item's note under it (e.g. "1/4 gal for Tomato soup" from a recipe), with recipe names you can tap to open the recipe. The Overview's list box shows the note on one line.
+
 ## 0.27.1 – 2026-12-18
 
 - Meal picker: each Cookidoo collection is listed once (it showed some several times), and Search only shows recipes in your Cookidoo language.
