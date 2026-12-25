@@ -101,6 +101,8 @@ To add Google calendars: **Settings → Devices & services → Add integration �
 | `theme` | `auto` | see Themes |
 | `month_themes` | – | override `auto` per month, e.g. `{ 8: autumn }` |
 | `background` | `theme` | `theme`, `transparent`, `glass` |
+| `look` | `theme` | `theme`, or `dusk`: solid charcoal and gold, like the Dusk dashboard |
+| `show_date` | `true` | The big date on top |
 | `effects` | `false` | theme animation |
 | `layout` | `auto` | `auto` (full screen in a Panel view), `panel`, `card` |
 | `height` | – | e.g. `100dvh` in kiosk mode; empty = automatic |

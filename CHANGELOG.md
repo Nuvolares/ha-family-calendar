@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.0 — 2026-12-25
+
+- New option `look: dusk`: solid charcoal and gold, to match the [Dusk dashboard](https://github.com/Nuvolares/ha-dusk-dashboard). Panels and events are solid, so nothing shines through the text. Dialogs match.
+- New option `show_date: false`: no big date on top. Without date, clock and weather, the family and the view button share one row, and the calendar gets the space.
+- The week view on phones has readable columns; swipe sideways for the other days.
+
 ## 0.28.2 – 2026-12-18
 
 - **Cookidoo week planner:** a meal removed from the meal plan while the sync could not run (during a restart, or while Cookidoo was unreachable) is now also removed from Cookidoo's planner at the next check, instead of staying there.

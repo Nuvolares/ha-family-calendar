@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.28.2";
+const VERSION = "0.29.0";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -185,7 +185,8 @@ export function themeFor(config, date) {
     name = custom[m + 1] || custom[String(m + 1)] || MONTH_THEMES[m];
   }
   const t = THEMES[name] || THEMES.classic;
-  return { name, ...t, accent: config.accent || t.accent };
+  const own = config.look === "dusk" ? { accent: "#f2ce78", accent2: "#c3b2f5" } : {};
+  return { name, ...t, ...own, accent: config.accent || own.accent || t.accent };
 }
 
 /* ------------------------------------------------------------------ */
@@ -391,6 +392,8 @@ const DEFAULTS = {
   layout: "auto", // auto (panel when it's the only card of a Panel view) | panel | card
   side_panel: false, // "Up next" column next to Month/Week on wide panel screens
   show_clock: true,
+  show_date: true, // the big date on top
+  look: "theme", // theme | dusk (solid charcoal and gold, like the Dusk dashboard)
   show_version: false,
 };
 
@@ -432,6 +435,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
             { name: "first_day", selector: { select: { mode: "dropdown", options: opt([["sunday", "Sunday"], ["monday", "Monday"]]) } } },
             { name: "theme", selector: { select: { mode: "dropdown", options: opt([["auto", "Automatic (holiday / season per month)"], ...Object.entries(THEMES).map(([k, t]) => [k, t.label])]) } } },
             { name: "background", selector: { select: { mode: "dropdown", options: opt([["theme", "Theme card"], ["transparent", "Transparent"], ["glass", "Frosted glass"]]) } } },
+            { name: "look", selector: { select: { mode: "dropdown", options: opt([["theme", "Your theme"], ["dusk", "Dusk (solid charcoal and gold)"]]) } } },
             { name: "time_format", selector: { select: { mode: "dropdown", options: opt([["auto", "From profile"], ["12", "12 hour"], ["24", "24 hour"]]) } } },
             { name: "holidays", selector: { select: { mode: "dropdown", options: opt([["us", "US holidays"], ["none", "None"]]) } } },
           ],
@@ -448,6 +452,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         },
         { name: "layout", selector: { select: { mode: "dropdown", options: opt([["auto", "Automatic"], ["panel", "Full screen (panel)"], ["card", "Normal card"]]) } } },
         { name: "effects", selector: { boolean: {} } },
+        { name: "show_date", selector: { boolean: {} } },
         { name: "show_clock", selector: { boolean: {} } },
         { name: "doodle_popup", selector: { boolean: {} } },
       ],
@@ -455,7 +460,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         title: "Title (optional)", start_page: "Start page (the card's Settings → Home screen wins when set)", default_view: "Calendar view", first_day: "Week starts on", theme: "Theme", background: "Background",
         time_format: "Time format", holidays: "Holidays", hide_tabs: "Hide tabs (once the menu is sorted in the card's Settings, that wins)",weather_entity: "Weather (header)", height: "Height (e.g. 720px, empty = auto)",
         month_max_events: "Events per day (month)", day_start_hour: "Day/Week grid from (hour, widens when needed)", day_end_hour: "Day/Week grid until (hour, widens when needed)",
-        effects: "Theme animation (falling snow, leaves...)", show_clock: "Show clock", doodle_popup: "Pop up new doodles from other screens",
+        effects: "Theme animation (falling snow, leaves...)", show_date: "Show the date on top", look: "Look", show_clock: "Show clock", doodle_popup: "Pop up new doodles from other screens",
         layout: "Layout", side_panel: "\"Up next\" column on wide screens (panel)",
       })[s.name],
     };
@@ -1242,7 +1247,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (!this._config) return;
     const root = this.shadowRoot;
     if (!this._shell) {
-      root.innerHTML = `<style>${STYLE}</style><ha-card><div class="fc"><div class="fx"></div><header class="hdr"></header><div class="main"><nav class="rail"></nav><section class="body"></section><button class="fab" data-a="fab" title="Add"><ha-icon icon="mdi:plus"></ha-icon></button></div><div class="toast"></div></div></ha-card>`;
+      root.innerHTML = `<style>${STYLE}</style><style class="look"></style><ha-card><div class="fc"><div class="fx"></div><header class="hdr"></header><div class="main"><nav class="rail"></nav><section class="body"></section><button class="fab" data-a="fab" title="Add"><ha-icon icon="mdi:plus"></ha-icon></button></div><div class="toast"></div></div></ha-card>`;
       this._shell = root.querySelector(".fc");
       root.addEventListener("click", (e) => this._onClick(e));
       root.addEventListener("keydown", (e) => this._onKey(e));
@@ -1261,7 +1266,10 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     }
     const t = this._theme();
     const card = root.querySelector("ha-card");
-    card.className = `bg-${this._config.background}`;
+    const dusk = this._config.look === "dusk";
+    card.className = `bg-${dusk ? "theme" : this._config.background}`;
+    const look = root.querySelector("style.look");
+    if (look.textContent !== (dusk ? DUSK_STYLE : "")) look.textContent = dusk ? DUSK_STYLE : "";
     const panel = this._panel();
     // the Overview never scrolls: at most one screen high, also as a normal card
     const height = this._config.height || (panel || this._tab === "overview" ? "calc(100dvh - var(--header-height, 56px))" : "");
@@ -1355,12 +1363,14 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ? `<div class="vmenu">${VIEWS.map(([v, l]) => `<button class="${this._view === v && this._tab === "calendar" ? "on" : ""}" data-a="view" data-view="${v}"><ha-icon icon="${VIEW_ICONS[v]}"></ha-icon><span>${l}</span>${this._view === v ? `<ha-icon class="tick" icon="mdi:check"></ha-icon>` : ""}</button>`).join("")}
          ${sources.length ? `<div class="vsec">Calendars</div>${sources.map((x) => `<button data-a="filter" data-id="src:${esc(x.entity)}"><i style="--c:${esc(this._srcColor(x))}" class="${this._hidden.has(`src:${x.entity}`) ? "off" : ""}"></i><span>${esc(this._srcName(x))}</span><ha-icon class="tick" icon="${this._hidden.has(`src:${x.entity}`) ? "mdi:eye-off-outline" : "mdi:eye-outline"}"></ha-icon></button>`).join("")}` : ""}</div>`
       : "";
+    const slim = !c.title && !c.show_date && !c.show_clock && !wx; // nothing left for a row of its own
+    this._shell.classList.toggle("slimhdr", slim);
     hdr.innerHTML = `
       <div class="top">
-        <div class="today">
+        ${slim ? "" : `<div class="today">
           ${c.title ? `<div class="ttl">${esc(c.title)}</div>` : ""}
-          <div class="big">${esc(this._fmt(now, { weekday: "long", month: "long", day: "numeric" }))}</div>
-        </div>
+          ${c.show_date ? `<div class="big">${esc(this._fmt(now, { weekday: "long", month: "long", day: "numeric" }))}</div>` : ""}
+        </div>`}
         <div class="right">${c.show_clock ? `<div class="clock">${esc(this._time(now))}</div>` : ""}${wx}${this._lockSettings().pin_set && this._token() ? `<button class="vpill lockpill" data-a="lock-now" title="Lock again"><ha-icon icon="mdi:lock-open-variant-outline"></ha-icon><span>Lock</span></button>` : ""}<div class="vwrap ${was.view ? "in" : ""}"><div>${viewPill}</div></div></div>
       </div>
       <div class="pwrap ${was.people ? "in" : ""}"><div class="pinner">${chips}</div></div>${menu}`;
@@ -2927,7 +2937,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._dlgHost = document.createElement("div");
       this._dlgHost.className = "fc-dialog-host";
       const sr = this._dlgHost.attachShadow({ mode: "open" });
-      sr.innerHTML = `<style>${STYLE}${DIALOG_STYLE}</style><div class="scrim"><div class="dlg" role="dialog" aria-modal="true"></div></div>`;
+      sr.innerHTML = `<style>${STYLE}${DIALOG_STYLE}${this._config.look === "dusk" ? DUSK_STYLE : ""}</style><div class="scrim"><div class="dlg" role="dialog" aria-modal="true"></div></div>`;
       sr.addEventListener("click", (e) => {
         if (e.target.classList?.contains("scrim")) return this._closeDialog();
         this._onClick(e);
@@ -4841,6 +4851,16 @@ ha-card.bg-glass { background:rgba(30,32,44,0.45) !important; backdrop-filter:bl
 .clock { font-size:clamp(20px, 3cqi, 32px); font-weight:300; font-variant-numeric:tabular-nums; }
 .wx { display:flex; align-items:center; gap:4px; font-size:clamp(18px, 2.4cqi, 26px); cursor:pointer; }
 .wx ha-icon { --mdc-icon-size:30px; color:var(--fc-accent2); }
+/* no date, clock or weather: the people and the view button share one row */
+.slimhdr .hdr { display:flex; align-items:center; padding:12px 18px 6px; }
+.slimhdr .pwrap { flex:1; min-width:0; }
+.slimhdr .top { order:1; flex:none; align-items:center; }
+.slimhdr .people { margin-top:0; }
+.slimhdr .vwrap.in { margin-left:12px; }
+.slimhdr .vwrap:not(.in) { height:0; }
+.slimhdr .lockpill { margin-left:12px; }
+.slimhdr .fx .decor { display:none; }
+.slimhdr .vmenu { top:56px; }
 .people { display:flex; flex-wrap:nowrap; gap:8px; margin-top:10px; min-width:0; }
 .person { flex:1 1 0; min-width:0; max-width:300px; container-type:inline-size; display:flex; align-items:center; gap:8px; border:none; text-align:left;
   background:color-mix(in srgb, var(--c, var(--fc-accent)) 16%, transparent); color:var(--fc-text); border-radius:999px; padding:4px 14px 4px 4px; cursor:pointer; font:inherit; font-size:14px; transition:opacity .2s, filter .2s; }
@@ -5362,6 +5382,7 @@ ha-card.is-panel { border-radius:0; }
   .fab { bottom:84px; }
   .fx .decor { display:none; }
   /* Week grid on phones: readable columns, swipe sideways */
+  .wkt { overflow-x:auto; grid-template-columns:44px repeat(7, 88px); }
   .day.wk7 { overflow-x:auto; }
   .day.wk7 > * { min-width:620px; }
   .dgrid .gut, .dheads .gut, .wall .gut { width:40px; }
@@ -5370,6 +5391,37 @@ ha-card.is-panel { border-radius:0; }
   .blk b { font-size:12px; }
   .dhead span:not(.av):not(.n):not(.wdn) { display:none; }
 }
+`;
+
+/* look: dusk. Everything sits on a solid panel, events are solid too, so nothing shines through the text. */
+const DUSK_STYLE = `
+:host { --primary-color:#f2ce78; --primary-text-color:#edf1f6; --secondary-text-color:#b4bdc8; --card-background-color:#303338; --error-color:#ff8b82; --divider-color:rgba(255,255,255,.1);
+  --paper-font-body1_-_font-family:"Dusk Sans", "Manrope", system-ui, sans-serif; color-scheme:dark; -webkit-font-smoothing:antialiased;
+  --dk-panel:linear-gradient(135deg, #46484c, #24262a); --dk-btn:linear-gradient(155deg, #55585d, #45484d 42%, #35383c); --dk-gold:linear-gradient(105deg, #ffe7a3, #e9c569 55%, #c9a24b);
+  --dk-lift:inset 0 1px 0 rgba(255,255,255,.14), inset 0 -1px 0 rgba(0,0,0,.35), 0 3px 8px rgba(0,0,0,.28); }
+ha-card { background:var(--dk-panel) !important; border:1px solid rgba(255,255,255,.11) !important; border-radius:17px !important; box-shadow:inset 0 1px 0 rgba(255,255,255,.12), 0 10px 26px rgba(0,0,0,.28) !important; backdrop-filter:none !important; -webkit-backdrop-filter:none !important; }
+ha-card::before { content:none !important; }
+.fx { background:none; }
+.month, .day, .ovw, .sblk, .ccol, .brkbar { background-color:#282b2f; border-color:rgba(255,255,255,.09); }
+.ov-calb .month, .ov-calb .day { background:none; }
+.person { background:linear-gradient(90deg, color-mix(in srgb, var(--c) 58%, #33363b) var(--p), color-mix(in srgb, var(--c) 26%, #33363b) var(--p)); box-shadow:var(--dk-lift); }
+.pinfo small, .blk span { color:#d3dae2; }
+.blk, .ecard { background:color-mix(in srgb, var(--c) 40%, #2b2e32); color:#fff; backdrop-filter:none; }
+.ecard.allday, .chip.bar { background:color-mix(in srgb, var(--c) 48%, #2b2e32); color:#fff; }
+.et { opacity:.9; }
+.chore { background:color-mix(in srgb, var(--c) 22%, #33363b); } .chore.done { background:color-mix(in srgb, var(--c) 40%, #33363b); }
+.ovchip { background:color-mix(in srgb, var(--c) 30%, #33363b); }
+.wcol, .wkt .wkbg { background-color:#2d3034; } .wcol.today, .wkt .wkbg.today { background-color:#3d3a30; }
+.dhead.wk.today, .wallc.today, .cell.today { background-color:rgba(242,206,120,.1); } .dcol.today { background-color:transparent; }
+.pill, .ib:not(.mini), .vpill, .views { background:var(--dk-btn); box-shadow:var(--dk-lift); color:#edf1f6; } .pill, .vpill { border-radius:11px; }
+.pill.on, .pill.primary, .views button.on, .row.kinds .pill.on, .fab, .mday.today { background:var(--dk-gold); color:#2a2112; }
+.pill.on ha-icon, .pill.primary ha-icon, .fab ha-icon, .mday.today b, .mday.today { color:#2a2112; }
+.pill.on .cnt { background:rgba(42,33,18,.2); }
+.today .n, .sday.today .sdate .n { background:#f2ce78; color:#2a2112; }
+.meal { background:#33363b; } .meal.empty { background:#2d3034; }
+.addrow input, .form input, .form select, .form textarea { background:#1f2125; border-color:rgba(255,255,255,.12); }
+.scrim { background:rgba(6,9,15,.72); --fc-accent:#f2ce78; --fc-accent2:#c3b2f5; }
+.dlg { background:var(--dk-panel); backdrop-filter:none; -webkit-backdrop-filter:none; border:1px solid rgba(255,255,255,.11); color:var(--fc-text); }
 `;
 
 const DIALOG_STYLE = `
