@@ -166,3 +166,17 @@ test("item notes: recipe links are tappable, everything else is escaped", () => 
   assert.equal(noteHtml("[x](javascript:alert(1)) <b>"), "[x](javascript:alert(1)) &lt;b&gt;");
   assert.equal(noteHtml(null), "");
 });
+
+import { houseTime } from "../custom_components/family_calendar/frontend/family-calendar-card.js";
+test("clock follows the house, not the browser", () => {
+  const t = Date.UTC(2026, 11, 28, 4, 30); // Dec 27, 11:30 PM in New York
+  const f = (z) => { const d = houseTime(t, z); return [d.getDate(), d.getHours(), d.getMinutes()]; };
+  assert.deepEqual(f("America/New_York"), [27, 23, 30]);
+  assert.deepEqual(f("Europe/Berlin"), [28, 5, 30]);
+  assert.equal(+houseTime(t, "No/Zone"), t);
+});
+test("a time meant at the house becomes the right moment", async () => {
+  const { houseInstant } = await import("../custom_components/family_calendar/frontend/family-calendar-card.js");
+  assert.equal(houseInstant(new Date(2026, 6, 4, 9, 0), "America/New_York").toISOString(), "2026-07-04T13:00:00.000Z");
+  assert.equal(houseInstant(new Date(2026, 11, 28, 9, 0), "Europe/Berlin").toISOString(), "2026-12-28T08:00:00.000Z");
+});

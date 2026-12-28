@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.1 — 2026-12-28
+
+- Clock, dates and times always follow Home Assistant's time zone, not the one of the browser you are looking from. Events created or changed while away are stored with the house's time too.
+
 ## 0.29.0 — 2026-12-25
 
 - New option `look: dusk`: solid charcoal and gold, to match the [Dusk dashboard](https://github.com/Nuvolares/ha-dusk-dashboard). Panels and events are solid, so nothing shines through the text. Dialogs match.

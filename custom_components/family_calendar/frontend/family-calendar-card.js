@@ -9,7 +9,7 @@
  * Background: theme | transparent | glass.
  */
 
-const VERSION = "0.29.0";
+const VERSION = "0.29.1";
 const CARD = "family-calendar-card";
 const WS = "family_calendar";
 
@@ -18,6 +18,25 @@ const WS = "family_calendar";
 /* ------------------------------------------------------------------ */
 
 const pad = (n) => String(n).padStart(2, "0");
+/** The clock of the house: a Date whose hours and day are those at Home Assistant's place, wherever the browser is. */
+let houseZone;
+export const setHouseZone = (hass) => { houseZone = hass?.config?.time_zone || houseZone; };
+export function houseTime(t = Date.now(), zone = houseZone) {
+  const d = new Date(t);
+  if (!zone || Number.isNaN(+d)) return d;
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(d).map((x) => [x.type, Number(x.value)]));
+    return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  } catch {
+    return d; // a browser that doesn't know the zone
+  }
+}
+/** The other way round: the real moment for a day and time meant at the house. */
+export function houseInstant(d, zone = houseZone) {
+  let t = d.getTime();
+  for (let i = 0; i < 2; i++) t += d.getTime() - houseTime(t, zone).getTime();
+  return new Date(t);
+}
 export const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const parseYmd = (s) => {
   const [y, m, d] = String(s).slice(0, 10).split("-").map(Number);
@@ -405,7 +424,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._cursor = new Date();
+    this._cursor = houseTime();
     this._tab = "calendar";
     this._data = null;
     this._ext = [];
@@ -494,10 +513,12 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   set hass(hass) {
+    setHouseZone(hass);
     const first = !this._hass;
     const old = this._hass;
     this._hass = hass;
     if (first) {
+      this._cursor = houseTime();
       this._subscribe();
       this._fetch();
       this._render();
@@ -549,7 +570,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     if (ring && this._screen().bell_entity?.startsWith("event.")) this._bellT = setTimeout(() => this._bellCheck(), 2000);
     if (ring === !!this._ring) return;
     this._ring = ring;
-    this._ringAt = ring ? new Date() : null;
+    this._ringAt = ring ? houseTime() : null;
     if (ring && this._screen().bell_sound !== false) this._dingDong();
     if (!ring) { this._bellEl = null; this._bellLive = false; clearInterval(this._bellPoll); } // stop streaming
     if (this._tab === "overview") this._renderBody();
@@ -660,7 +681,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     let from = ymd(start), to = ymd(end);
     if (this._tab === "overview") {
       // the Overview's chores and meals are always today's, wherever the calendar is
-      const today = this._today(), tomorrow = ymd(addDays(new Date(), 1));
+      const today = this._today(), tomorrow = ymd(addDays(houseTime(), 1));
       if (today < from) from = today;
       if (tomorrow > to) to = tomorrow;
     }
@@ -729,7 +750,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const moved = ymd(this._cursor) !== this._today() || tab !== this._tab;
     this._tab = tab;
     if (view) this._view = view;
-    this._cursor = new Date();
+    this._cursor = houseTime();
     this._choreMode = "chores";
     this._vmenu = false;
     this._sel.clear();
@@ -776,7 +797,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       this._openDoodleFromLink();
       this._openListFromLink();
       this._ring = this._ringing();
-      if (this._ring && !this._ringAt) this._ringAt = new Date();
+      if (this._ring && !this._ringAt) this._ringAt = houseTime();
     } catch (err) {
       if (token !== this._fetchToken) return;
       this._error = this._wsError(err);
@@ -796,8 +817,8 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   async _fetchExternal(start, end) {
     const out = [];
     const breaks = []; // "Winter Break", "No School" in calendars with breaks on
-    const s = parseYmd(start).toISOString();
-    const e = parseYmd(end).toISOString();
+    const s = houseInstant(parseYmd(start)).toISOString();
+    const e = houseInstant(parseYmd(end)).toISOString();
     const shown = this._sources();
     // calendars only used for their school breaks are read too, but their events aren't shown
     const breaksOnly = this._allSources().filter((x) => x.breaks && !shown.some((y) => y.entity === x.entity));
@@ -811,7 +832,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
           const allDay = !!it.start?.date;
           const who = parseWho(it.description);
           const tagged = who.names.map((n) => this._members().find((m) => m.name.toLowerCase() === n.toLowerCase())).filter(Boolean);
-          const toLocal = (v) => (v.date ? v.date : fmtWhen(new Date(v.dateTime), false));
+          const toLocal = (v) => (v.date ? v.date : fmtWhen(houseTime(v.dateTime), false));
           if (conf.breaks && allDay && isBreakTitle(it.summary)) {
             const last = ymd(addDays(parseYmd(toLocal(it.end || it.start)), -1));
             breaks.push({ id: `cal:${conf.entity}:${it.uid || i}`, title: it.summary, kind: "school", start: it.start.date, end: last < it.start.date ? it.start.date : last, members: owners, cal: conf.entity });
@@ -930,7 +951,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /** Our event payload -> HA calendar event. */
   _haEvent(p) {
-    const when = (v) => (p.all_day ? v : parseWhen(v).toISOString());
+    const when = (v) => (p.all_day ? v : houseInstant(parseWhen(v)).toISOString());
     const ev = { summary: (p.emoji ? p.emoji + " " : "") + p.title, dtstart: when(p.start), dtend: when(p.end) };
     const names = (p.members || []).map((id) => this._member(id)?.name).filter(Boolean);
     const description = withWho(p.notes || "", names, p.group || "");
@@ -941,7 +962,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       ev.rrule = p.rrule.replace(/UNTIL=(\d{8})T235959/, (_, d) => {
         if (p.all_day) return `UNTIL=${d}`;
         const end = new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8)), 23, 59, 59);
-        return `UNTIL=${end.toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`;
+        return `UNTIL=${houseInstant(end).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`;
       });
     }
     return ev;
@@ -1139,7 +1160,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     return [...Array(7)].map((_, i) => this._fmt(addDays(base, i), { weekday: style }));
   }
   _today() {
-    return ymd(new Date());
+    return ymd(houseTime());
   }
   _member(id) {
     return this._data?.members.find((m) => m.id === id);
@@ -1324,7 +1345,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _renderHeader() {
     const hdr = this.shadowRoot.querySelector(".hdr");
     if (!hdr) return;
-    const now = new Date();
+    const now = houseTime();
     const c = this._config;
     const weather = c.weather_entity && this._hass?.states[c.weather_entity];
     const wx = weather
@@ -1420,7 +1441,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /** "Family" pill: shared events filter, filled by today's "Anyone" chores. */
   _familyPill() {
-    const now = new Date();
+    const now = houseTime();
     const done = this._data?.completions?.[ymd(now)] || {};
     const due = (this._data?.chores || []).filter((c) => !c.member && this._choreActive(c, now));
     const n = due.filter((c) => done[c.id] !== undefined).length;
@@ -1437,7 +1458,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _tick() {
     if (this._unlockTok && !this._token()) { this._unlockTok = null; this._renderHeader(); }
     const clock = this.shadowRoot.querySelector(".clock");
-    if (clock) clock.textContent = this._time(new Date());
+    if (clock) clock.textContent = this._time(houseTime());
     const today = this._today();
     if (this._lastDay && this._lastDay !== today) {
       this._lastDay = today;
@@ -1571,7 +1592,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
 
   /** "Up next" column: today and tomorrow, plus today's chores. */
   _sideHtml() {
-    const now = new Date();
+    const now = houseTime();
     const block = (d, label) => {
       const key = ymd(d);
       const evs = this._eventsOn(key).filter((ev) => key !== ymd(now) || ev.all_day || parseWhen(ev.end) > now);
@@ -1740,7 +1761,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   _placeNowLine() {
     const grid = this.shadowRoot.querySelector(".dgrid, .wkt");
     if (!grid) return;
-    const now = new Date();
+    const now = houseTime();
     const h0 = Number(grid.dataset.h0), h1 = Number(grid.dataset.h1);
     const mins = (now.getHours() - h0) * 60 + now.getMinutes();
     const show = mins >= 0 && mins <= (h1 - h0) * 60;
@@ -1766,7 +1787,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       const evs = this._eventsOn(key);
       const hol = this._holidays(key);
       if (!evs.length && !hol.length && key !== today) continue;
-      const label = key === today ? "Today" : key === ymd(addDays(new Date(), 1)) ? "Tomorrow" : this._fmt(d, { weekday: "long" });
+      const label = key === today ? "Today" : key === ymd(addDays(houseTime(), 1)) ? "Tomorrow" : this._fmt(d, { weekday: "long" });
       out += `<div class="sday ${key === today ? "today" : ""}">
         <div class="sdate" data-a="day" data-day="${key}"><span class="n">${d.getDate()}</span><span>${esc(this._fmt(d, { month: "short" }))}</span></div>
         <div class="slist"><div class="slabel">${esc(label)}${hol.map((h) => ` · ${esc(h.emoji)} ${esc(h.name)}`).join("")}</div>
@@ -1823,7 +1844,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       return (r.days?.length ? r.days : [0]).map((n) => names[(n + 1) % 7]).join(", ");
     }
     if (r.type === "monthly") return `Monthly on day ${r.day || 1}`;
-    if (r.type === "once") return `Once · ${this._fmt(parseYmd(r.date), { month: "short", day: "numeric", year: r.date?.slice(0, 4) === String(new Date().getFullYear()) ? undefined : "numeric" })}`;
+    if (r.type === "once") return `Once · ${this._fmt(parseYmd(r.date), { month: "short", day: "numeric", year: r.date?.slice(0, 4) === String(houseTime().getFullYear()) ? undefined : "numeric" })}`;
     return "Every day";
   }
 
@@ -2148,7 +2169,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const open = cam ? `<button class="pill" data-a="more" data-entity="${esc(cam)}"><ha-icon icon="mdi:fullscreen"></ha-icon><span>Open</span></button>` : "";
     return `<div class="ovw ovbell"><div class="ovh"><span class="ovt"><ha-icon icon="mdi:doorbell-video"></ha-icon><span>Someone's at the door</span></span><span class="grow"></span>${open}</div>
       <div class="ov-stage ov-bellstage">${cam ? "" : `<div class="bellnone"><ha-icon icon="mdi:bell-ring-outline"></ha-icon></div>`}</div>
-      <div class="ov-meta"><span class="ov-by"><ha-icon icon="mdi:cctv"></ha-icon><span>${esc(name || "Doorbell")}</span><small>· ${esc(this._time(this._ringAt || new Date()))}</small></span><span class="ringdot"></span></div></div>`;
+      <div class="ov-meta"><span class="ov-by"><ha-icon icon="mdi:cctv"></ha-icon><span>${esc(name || "Doorbell")}</span><small>· ${esc(this._time(this._ringAt || houseTime()))}</small></span><span class="ringdot"></span></div></div>`;
   }
 
   /** Picture shown while the live stream starts: the chosen one, or an image entity of the camera's device. */
@@ -2235,7 +2256,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const i = (this._ovIdx || 0) % list.length;
     const x = list[i];
     const m = this._member(x.by), to = this._member(x.to);
-    const who = `${m ? `${this._avatar(m, 20)}<span>${esc(m.name)}${to ? ` → ${esc(to.name)}` : ""}</span>` : `<span>Family</span>`}<small>· ${esc(this._fmt(new Date(x.created), { month: "short", day: "numeric" }))}</small>`;
+    const who = `${m ? `${this._avatar(m, 20)}<span>${esc(m.name)}${to ? ` → ${esc(to.name)}` : ""}</span>` : `<span>Family</span>`}<small>· ${esc(this._fmt(houseTime(x.created), { month: "short", day: "numeric" }))}</small>`;
     const dots = list.length > 1 ? `<span class="ovdots">${list.map((_, k) => `<i class="${k === i ? "on" : ""}" data-a="ov-dz" data-v="${k}"></i>`).join("")}</span>` : "";
     return this._ovBox("ovdz", "mdi:draw", "Doodles", "doodles",
       `<button class="ov-stage" data-a="dz-play" data-id="${esc(x.id)}" style="background:${esc(x.bg)}"><canvas class="ov-canvas"></canvas></button>
@@ -2385,7 +2406,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _ovChores() {
-    const now = new Date();
+    const now = houseTime();
     const day = this._today();
     const done = this._data.completions?.[day] || {};
     const due = (this._data.chores || []).filter((c) => this._choreActive(c, now));
@@ -2461,7 +2482,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     const gallery = list.length
       ? `<div class="dz-gallery"><div class="slabel">Recent doodles <small class="hint">· all saved in Media → My media → doodles</small></div><div class="dz-thumbs">${list.map((x) => {
           const m = this._member(x.by);
-          return `<button class="dz-thumb" data-a="dz-play" data-id="${esc(x.id)}" style="background:${esc(x.bg)}"><canvas data-thumb="${esc(x.id)}"></canvas><span>${m ? this._avatar(m, 18) : ""}${esc(this._fmt(new Date(x.created), { month: "short", day: "numeric" }))}</span></button>`;
+          return `<button class="dz-thumb" data-a="dz-play" data-id="${esc(x.id)}" style="background:${esc(x.bg)}"><canvas data-thumb="${esc(x.id)}"></canvas><span>${m ? this._avatar(m, 18) : ""}${esc(this._fmt(houseTime(x.created), { month: "short", day: "numeric" }))}</span></button>`;
         }).join("")}</div></div>`
       : "";
     return `<div class="dz">${tools}
@@ -2640,7 +2661,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       } catch { /* ignore */ }
       this._tab = "chores";
       this._choreMode = "chores";
-      this._cursor = new Date();
+      this._cursor = houseTime();
       this._linkHold = Date.now();
       return true;
     }
@@ -2688,7 +2709,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
     let doodle;
     try { doodle = await this._loadDoodle(id); } catch (err) { return this._toast(err?.message || String(err)); }
     const m = this._member(doodle.by);
-    const when = this._fmt(new Date(doodle.created), { weekday: "short", hour: "numeric", minute: "2-digit" });
+    const when = this._fmt(houseTime(doodle.created), { weekday: "short", hour: "numeric", minute: "2-digit" });
     this._form = { type: "doodle", id };
     const toM = this._member(doodle.to);
     this._showDialog(this._head(`${popup ? "New doodle " : "Doodle "}${m ? `from ${m.name}` : ""}${toM ? ` to ${toM.name}` : ""}`.trim() + " 💌")
@@ -2754,7 +2775,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       case "ov-dz": this._ovFlip(Number(d.v)); break;
       case "view": this._view = d.view; this._tab = "calendar"; this._vmenu = false; this._render(); break;
       case "vmenu": this._vmenu = !this._vmenu; this._renderHeader(); break;
-      case "goto-chores": this._tab = "chores"; this._choreMode = "chores"; this._cursor = new Date(); this._render(); this._fetch(); break;
+      case "goto-chores": this._tab = "chores"; this._choreMode = "chores"; this._cursor = houseTime(); this._render(); this._fetch(); break;
       case "chore-mode": this._choreMode = d.v; this._renderBody(); this._renderRail(); break;
       case "redeem": this._redeem(d.id, d.member, e); break;
       case "edit-reward": this._guard("rewards").then((ok) => ok && this._openReward(this._data.rewards.find((r) => r.id === d.id))); break;
@@ -2763,7 +2784,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
         break;
       case "lock-now": this._lockNow(); break;
       case "prev": case "next": this._move(a === "next" ? 1 : -1); break;
-      case "today": this._cursor = new Date(); this._fetch(); this._render(); break;
+      case "today": this._cursor = houseTime(); this._fetch(); this._render(); break;
       case "filter": {
         if (this._kid() && !String(d.id).startsWith("src:")) break; // a kid's calendar is set by their limits
         this._hidden.has(d.id) ? this._hidden.delete(d.id) : this._hidden.add(d.id);
@@ -3538,7 +3559,7 @@ class FamilyCalendarCard extends (globalThis.HTMLElement ?? class {}) {
       };
     } else {
       const list = (days && days.length ? days : [ymd(this._cursor)]).slice().sort();
-      const now = new Date();
+      const now = houseTime();
       let st = time || (list[0] === ymd(now) ? `${pad(Math.min(now.getHours() + 1, 23))}:00` : "09:00");
       const [h, m] = st.split(":").map(Number);
       const endH = Math.min(h + 1, 23);
